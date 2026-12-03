@@ -375,6 +375,10 @@ def build_series_full(
 
     El mes en curso no se usa como cierre: solo se publican sus días de chart
     (`D`), sin calibrar. El `gain` de ese mes en la respuesta es MTD y no vale.
+    Mientras stats no trae el cierre del mes anterior (del día 1 al 5), ese
+    cierre se **estima** con los retornos del chart y se publican sus días que
+    falten (`D`) para que no haya huecos; cuando llega el cierre exacto, el mes
+    se recalibra como un mes cerrado.
 
     Reglas de los meses cerrados con chart:
 
@@ -610,37 +614,6 @@ def build_series_full(
             base_chart = None
         cierre_previo = cierre_mes
 
-    # Mes en curso: solo los días del chart, sin calibrar. Sus stats no se
-    # usan: el MTD no es un cierre, así que no hay cierre que aplicar hasta
-    # que el mes termine.
-    dias_actual = por_mes.get(clave_actual)
-    # Sin el cierre del mes anterior no hay base correcta para los días del
-    # mes en curso: se espera a que stats traiga el mes (día 5) antes que
-    # publicar un nivel que luego habría que corregir. La excepción es el
-    # primer mes de la serie, que arranca sobre la base 100.
-    anterior_actual = _prev_month(clave_actual)
-    hay_previo = anterior_actual in stats or (
-        (meses[0].start.year, meses[0].start.month) == clave_actual
-    )
-    if dias_actual and hay_previo:
-        # El chart del mes en curso no necesita la rentabilidad mensual: sus
-        # días son `D` sin calibrar, aunque stats todavía no traiga el mes
-        # actual. Se mide desde la base que dejó el último mes cerrado.
-        _, retornos, _frontera = _chart_month(dias_actual, base_chart)
-        acumulado = cierre_previo
-        cierre_anterior = cierre_previo
-        for punto, retorno in zip(dias_actual, retornos, strict=False):
-            acumulado *= 1 + retorno
-            cierre = round(acumulado, 4)
-            filas[punto.date] = PriceRow(
-                date=punto.date,
-                close=cierre,
-                kind=KIND_DAY,
-                gain=_gain_from_close(cierre, cierre_anterior),
-            )
-            cierre_anterior = cierre
-        decididos.add(clave_actual)
-
     # Se conservan los días reales de chart (`C`/`D`) de los meses que esta
     # pasada no ha podido reconstruir. El cierre `M` y la base no se tocan
     # nunca: un día guardado nunca sustituye a esos dos.
@@ -663,6 +636,55 @@ def build_series_full(
         filas[fila.date] = PriceRow(
             date=fila.date, close=fila.close, kind=fila.kind, gain=ganancia
         )
+
+    # Mes en curso: solo los días del chart, sin calibrar. Sus stats no se
+    # usan: el MTD no es un cierre, así que no hay cierre que aplicar hasta
+    # que el mes termine.
+    dias_actual = por_mes.get(clave_actual)
+    # Sin el cierre del mes anterior no hay base correcta para los días del
+    # mes en curso: la serie se paraba del día 1 al 5, que es cuando stats
+    # trae el cierre. Se estima con el chart: sus retornos diarios sí están,
+    # se publican sus días que falten (como `D`) y el nivel se sigue
+    # encadenando; el día 5 se sustituye por el cierre exacto. La excepción
+    # es el primer mes de la serie, que arranca sobre 100.
+    anterior_actual = _prev_month(clave_actual)
+    hay_previo = anterior_actual in stats or (
+        (meses[0].start.year, meses[0].start.month) == clave_actual
+    )
+    dias_previos = por_mes.get(anterior_actual) or []
+    if not hay_previo and dias_previos:
+        estimacion = _estimar_mes_previo(
+            filas,
+            dias_previos,
+            niveles,
+            cierre_previo,
+            base_chart,
+            anterior_actual,
+        )
+        if estimacion is not None:
+            filas_previas, cierre_previo = estimacion
+            for fila in filas_previas:
+                filas[fila.date] = fila
+            base_chart = dias_previos[-1].equity
+            hay_previo = True
+    if dias_actual and hay_previo:
+        # El chart del mes en curso no necesita la rentabilidad mensual: sus
+        # días son `D` sin calibrar, aunque stats todavía no traiga el mes
+        # actual. Se mide desde la base que dejó el último mes cerrado.
+        _, retornos, _frontera = _chart_month(dias_actual, base_chart)
+        acumulado = cierre_previo
+        cierre_anterior = cierre_previo
+        for punto, retorno in zip(dias_actual, retornos, strict=False):
+            acumulado *= 1 + retorno
+            cierre = round(acumulado, 4)
+            filas[punto.date] = PriceRow(
+                date=punto.date,
+                close=cierre,
+                kind=KIND_DAY,
+                gain=_gain_from_close(cierre, cierre_anterior),
+            )
+            cierre_anterior = cierre
+        decididos.add(clave_actual)
 
     return SeriesBuild(
         rows=[filas[fecha] for fecha in sorted(filas)], months=auditoria
@@ -799,6 +821,87 @@ def _chart_month(
         retornos.append(punto.equity / anterior - 1)
         anterior = punto.equity
     return (dias[-1].equity / primera - 1) * 100, retornos, True
+
+
+def _estimar_mes_previo(
+    filas: Mapping[date, PriceRow],
+    dias_previos: Sequence[ChartPoint],
+    niveles: Mapping[date, float],
+    cierre_previo: float,
+    base_chart: float | None,
+    mes_previo: tuple[int, int],
+) -> tuple[list[PriceRow], float] | None:
+    """Días y cierre estimados con el chart de un mes que stats todavía no trae.
+
+    Sirve para no parar la serie del día 1 al 5 de cada mes, cuando el cierre
+    oficial del mes anterior aún no ha salido: se publican sus días que falten
+    (marcados `D`, dato de chart sin calibrar) y el nivel se sigue encadenando
+    con los retornos del chart. Cuando llega el cierre de stats, el mes se
+    recalibra como cualquier otro mes cerrado.
+
+    Se encadena desde lo último publicado:
+
+    * si el mes tiene días publicados (`D`), desde el último de ellos y su
+      nivel de chart (el nivel del chart no es un precio: solo valen sus
+      retornos);
+    * si no tiene ninguno (mes que no llegó a ser el mes en curso), desde el
+      cierre del último mes cerrado y el nivel que dejó el chart.
+
+    Devuelve las filas nuevas y el cierre estimado del mes, o None si no hay
+    con qué encadenar (sin puntos de chart, sin nivel del chart en el último
+    cierre publicado o sin ningún punto posterior); en ese caso se sigue
+    esperando al cierre, como antes.
+    """
+    if not dias_previos:
+        return None
+    # El último cierre publicado **antes del mes en curso**. Los días del mes
+    # en curso que ya estén publicados no sirven de ancla: se recalculan.
+    anteriores = [
+        fecha for fecha in filas if (fecha.year, fecha.month) <= mes_previo
+    ]
+    if not anteriores:
+        return None
+    ultima_fecha = max(anteriores)
+    clave_ultima = (ultima_fecha.year, ultima_fecha.month)
+
+    if clave_ultima == mes_previo:
+        inicio = niveles.get(ultima_fecha)
+        pendientes = [punto for punto in dias_previos if punto.date > ultima_fecha]
+        if inicio is None or inicio <= 0:
+            return None
+        acumulado = filas[ultima_fecha].close
+    elif clave_ultima == _prev_month(mes_previo):
+        if base_chart is None or base_chart <= 0:
+            return None
+        inicio = base_chart
+        pendientes = list(dias_previos)
+        acumulado = cierre_previo
+    else:
+        return None
+    if not pendientes and clave_ultima != mes_previo:
+        return None
+
+    nuevas: list[PriceRow] = []
+    cierre_anterior = acumulado
+    anterior = inicio
+    for punto in pendientes:
+        acumulado *= punto.equity / anterior
+        anterior = punto.equity
+        cierre = round(acumulado, 4)
+        nuevas.append(
+            PriceRow(
+                date=punto.date,
+                close=cierre,
+                kind=KIND_DAY,
+                gain=_gain_from_close(cierre, cierre_anterior),
+            )
+        )
+        cierre_anterior = cierre
+    if not nuevas:
+        # El mes ya estaba publicado hasta su último día de chart: solo se
+        # necesita su cierre como ancla, no hay filas nuevas que añadir.
+        return [], round(acumulado, 4)
+    return nuevas, nuevas[-1].close
 
 
 def _factor(ganancia: float, chart_pct: float, n: int) -> float | None:

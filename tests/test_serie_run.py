@@ -1315,6 +1315,66 @@ def test_el_mes_actual_sale_del_chart_aunque_stats_no_lo_traiga(
     assert "2025-05" not in datos["months"]
 
 
+def test_la_serie_no_se_para_cuando_cambia_el_mes_sin_stats(
+    tmp_path: Path,
+) -> None:
+    """Del día 1 al 5 se publica todo con el chart y el día 5 se avisa."""
+    entorno = entorno_base(tmp_path)
+    payload = payload_meses({"2025-04": 4.5})
+    chart = payload_chart(
+        puntos_diarios(
+            date(2025, 4, 30),
+            date(2025, 6, 2),
+            {date(2025, 5, 10): 1.01, date(2025, 6, 1): 1.02},
+        )
+    )
+    cliente = ClienteFalso({"uno": payload}, charts={"uno": chart})
+
+    # 20 de mayo: mayo está en curso y se publican sus días.
+    ejecutar(entorno, cliente, usuarios=["uno"], reloj=lambda: instante(2025, 5, 20))
+    antes = leer_json(entorno.datos / "series" / f"{ID_UNO}.json")
+    tipos = {fila["date"]: fila["kind"] for fila in antes["history"]}
+    assert tipos["2025-05-20"] == "day"
+
+    # 3 de junio: stats sigue sin traer mayo cerrado, pero el chart llega a junio.
+    cliente.pedidos.clear()
+    codigo = ejecutar(
+        entorno, cliente, usuarios=["uno"], reloj=lambda: instante(2025, 6, 3)
+    )
+
+    assert codigo == 0
+    assert cliente.pedidos == []
+    despues = leer_json(entorno.datos / "series" / f"{ID_UNO}.json")
+    tipos = {fila["date"]: fila["kind"] for fila in despues["history"]}
+    assert tipos["2025-05-31"] == "day"
+    assert tipos["2025-06-01"] == "day"
+    assert tipos["2025-06-02"] == "day"
+    html = (entorno.datos / "prices" / ID_UNO).read_text(encoding="utf-8")
+    assert "2025-06-02" in html
+
+    # 5 de junio: llega el cierre de mayo y se avisa del cambio.
+    notifier = NotificadorFalso()
+    cliente = ClienteFalso(
+        {"uno": payload_meses({"2025-04": 4.5, "2025-05": 2.0})},
+        charts={"uno": chart},
+    )
+    ejecutar(
+        entorno,
+        cliente,
+        usuarios=["uno"],
+        reloj=lambda: instante(2025, 6, 5),
+        notifier=notifier,
+    )
+
+    assert cliente.pedidos == ["uno"]
+    assert len(notifier.mensajes) == 1
+    assert "2025-05" in notifier.mensajes[0]
+    assert "Borra y vuelve a añadir el instrumento en PP" in notifier.mensajes[0]
+    final = leer_json(entorno.datos / "series" / f"{ID_UNO}.json")
+    tipos = {fila["date"]: fila["kind"] for fila in final["history"]}
+    assert tipos["2025-05-31"] == "month"
+
+
 def test_un_mes_ya_calibrado_se_conserva_cuando_el_chart_avanza(
     tmp_path: Path,
 ) -> None:

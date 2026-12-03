@@ -283,6 +283,89 @@ def test_el_mes_en_curso_sin_chart_no_publica_nada(hoy: date) -> None:
     assert date(2026, 11, 2) not in filas
 
 
+def test_el_mes_en_curso_avanza_sin_el_cierre_del_mes_anterior() -> None:
+    """Del día 1 al 5 stats no trae el cierre: se encadena con el chart."""
+    meses = [mes(2025, 4, 10.0)]
+    historia = [fila(2025, 5, 30, 115.5, KIND_DAY)]
+    chart = [
+        ChartPoint(date(2025, 4, 30), 200.0),
+        ChartPoint(date(2025, 5, 30), 210.0),
+        ChartPoint(date(2025, 5, 31), 212.0),
+        ChartPoint(date(2025, 6, 1), 214.0),
+        ChartPoint(date(2025, 6, 2), 213.0),
+    ]
+
+    filas = build_series(
+        meses, today=date(2025, 6, 2), history=historia, chart=chart
+    )
+    por_fecha = {f.date: f for f in filas}
+
+    # 115,5 -> 30/05; 31/05: *212/210; 01/06: *214/212; 02/06: *213/214.
+    assert por_fecha[date(2025, 5, 31)].close == pytest.approx(116.6, abs=1e-4)
+    assert por_fecha[date(2025, 5, 31)].kind == KIND_DAY
+    assert por_fecha[date(2025, 6, 1)].close == pytest.approx(117.7, abs=1e-4)
+    assert por_fecha[date(2025, 6, 1)].kind == KIND_DAY
+    assert por_fecha[date(2025, 6, 2)].close == pytest.approx(117.15, abs=1e-4)
+
+
+def test_los_dias_ya_publicados_del_mes_en_curso_no_estorban_al_ancla() -> None:
+    """El ancla es el último cierre del mes anterior, no un día del actual."""
+    meses = [mes(2025, 4, 10.0)]
+    historia = [
+        fila(2025, 5, 30, 115.5, KIND_DAY),
+        fila(2025, 6, 1, 117.7, KIND_DAY),
+    ]
+    chart = [
+        ChartPoint(date(2025, 4, 30), 200.0),
+        ChartPoint(date(2025, 5, 30), 210.0),
+        ChartPoint(date(2025, 5, 31), 212.0),
+        ChartPoint(date(2025, 6, 1), 214.0),
+        ChartPoint(date(2025, 6, 2), 213.0),
+    ]
+
+    filas = build_series(
+        meses, today=date(2025, 6, 2), history=historia, chart=chart
+    )
+    por_fecha = {f.date: f for f in filas}
+
+    # El 2 de junio se sigue encadenando desde el cierre del 31 de mayo.
+    assert por_fecha[date(2025, 6, 2)].close == pytest.approx(117.15, abs=1e-4)
+
+
+def test_sin_chart_del_mes_anterior_la_serie_sigue_esperando() -> None:
+    """Sin retornos del mes anterior no se inventa el nivel: se espera."""
+    meses = [mes(2025, 4, 10.0)]
+    historia = [fila(2025, 5, 30, 115.5, KIND_DAY)]
+    chart = [
+        ChartPoint(date(2025, 6, 1), 214.0),
+        ChartPoint(date(2025, 6, 2), 213.0),
+    ]
+
+    filas = build_series(
+        meses, today=date(2025, 6, 2), history=historia, chart=chart
+    )
+
+    assert max(f.date for f in filas) == date(2025, 5, 30)
+
+
+def test_sin_dias_publicados_se_encadena_desde_el_ultimo_cierre() -> None:
+    """Mes anterior sin días publicados: se mide desde el último cierre."""
+    meses = [mes(2025, 4, 10.0)]
+    chart = [
+        ChartPoint(date(2025, 4, 30), 200.0),
+        ChartPoint(date(2025, 5, 31), 210.0),
+        ChartPoint(date(2025, 6, 1), 210.0),
+    ]
+
+    filas = build_series(meses, today=date(2025, 6, 1), chart=chart)
+    por_fecha = {f.date: f for f in filas}
+
+    # Abril cierra en 110; el chart da un 5 % en mayo: 115,5 el 1 de junio.
+    assert por_fecha[date(2025, 5, 31)].close == pytest.approx(115.5, abs=1e-4)
+    assert por_fecha[date(2025, 5, 31)].kind == KIND_DAY
+    assert por_fecha[date(2025, 6, 1)].close == pytest.approx(115.5, abs=1e-4)
+
+
 def test_la_base_arranca_la_serie_en_cien(hoy: date) -> None:
     filas = build_series([mes(2025, 4, 10.0)], today=hoy)
 
