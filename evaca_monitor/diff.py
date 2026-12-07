@@ -20,8 +20,9 @@ monitor es para copiar, así que comprar 5 y vender 5 entre dos pasadas no es
 nada, y comprar 5 y vender 4 es una compra parcial de 1.
 
 Las unidades (y no el precio) siguen siendo la base: solo cambian cuando el
-usuario opera, así que el mercado no puede generar un aviso falso. El peso del
-activo se mueve solo, y por eso no se usa para detectar nada.
+usuario opera o cuando eVaca reajusta la cartera (un ajuste se detecta por
+proporcionalidad, no por tamaño: ver `split_adjustment`). El precio no las
+toca, así que el mercado no puede generar un aviso falso.
 
 La clave de cada activo incluye la dirección, así que un mismo activo puede
 detectarse por separado en largo y en corto.
@@ -247,21 +248,42 @@ def netear(changes: list[Change]) -> list[Change]:
 
 
 # ---------------------------------------------------------------------- #
-# Compras que no se ven: el redondeo de `Invested`
+# Cambios que no se ven: el redondeo de `Invested`
 # ---------------------------------------------------------------------- #
 # eVaca publica el `Invested` con 6 decimales sobre una cartera normalizada a
-# 100, así que de vez en cuando un activo sube milésimas sin que su dueño haya
-# comprado nada: es redondeo, no una operación. El 26/10/2026 llegaron dos
-# "COMPRA PARCIAL" (Harbour Energy y un ETF del NASDAQ 100) que enseñaban el
-# mismo porcentaje antes y después: el cambio era de menos de 0,005 puntos.
+# 100, así que de vez en cuando un activo se mueve milésimas sin que su dueño
+# haya operado: es redondeo o un reajuste, no una operación. El 26/10/2026
+# llegaron dos "COMPRA PARCIAL" (Harbour Energy y un ETF del NASDAQ 100) que
+# enseñaban el mismo porcentaje antes y después.
 #
-# Esa es justo la frontera: un cambio que no mueve el decimal con el que se
-# enseña el peso no se puede contar. El mensaje diría "11,04% → 11,04%", que no
-# informa de nada, y lo que hay que copiar es indistinguible de cero.
+# El 07/12/2026 se vio el caso incómodo: eVaca reajustó TODAS las posiciones un
+# 0,0066% y dos de ellas (TLT 16,78% y ETOR 4,64%) cruzaron justo el escalón de
+# 0,01, así que el filtro de "mismo decimal" las dejó pasar y se anunciaron como
+# COMPRA PARCIAL. Por eso hay tres reglas, no una:
 #
-# Solo se filtran las COMPRAS. De las bajadas ya se ocupa `historial.arbitrar`,
-# que sí puede distinguir un recorte de eVaca de una venta de verdad; aquí no se
-# le quita ese trabajo.
+#   * si el peso se enseña igual a 2 decimales, no hay nada que contar;
+#   * si la subida es menor que CAMBIO_MINIMO_RELATIVO (0,05% del activo),
+#     tampoco: es ruido de normalización (o una compra que no se puede copiar);
+#   * si la bajada es menor que ese mismo 0,05%, tampoco: es el mismo ruido por
+#     el otro lado y no hay nada que copiar. Las bajadas mayores siguen pasando
+#     por `historial.arbitrar`, que es quien distingue un recorte de una venta.
+#
+# IMPORTANTE: este filtro se aplica DESPUÉS de `split_adjustment`, nunca antes.
+# Los cambios diminutos son justo la prueba de que el movimiento es un ajuste
+# proporcional de toda la cartera; si se quitan primero, el detector de ajustes
+# solo ve los que quedan, pierde el factor común y anuncia el resto como
+# operaciones (fue el fallo del 07/12/2026).
+#
+# Los activos nuevos y los que desaparecen no se filtran nunca: que aparezca o
+# desaparezca un activo siempre es una operación.
+
+# Qué fracción del activo tiene que cambiar como mínimo para que cuente. Los
+# reajustes de eVaca que se han medido van del 0,0066% al 0,30%; el 0,05% deja
+# margen por encima del ruido pequeño y sigue cogiendo las operaciones que
+# merece la pena copiar (esas son mucho mayores).
+CAMBIO_MINIMO_RELATIVO = 0.0005
+
+
 def _mismo_peso(antes: Optional[float], ahora: Optional[float]) -> bool:
     """¿Los dos pesos se enseñan con el mismo número?"""
     if antes is None or ahora is None:
@@ -269,21 +291,46 @@ def _mismo_peso(antes: Optional[float], ahora: Optional[float]) -> bool:
     return round(antes, PESO_DECIMALES) == round(ahora, PESO_DECIMALES)
 
 
-def es_compra_invisible(change: Change) -> bool:
-    """¿Es una compra que el mensaje no podría ni enseñar?"""
-    if change.kind != "increased":
-        return False
-    return _mismo_peso(change.weight_before, change.weight_after)
+def _variacion_relativa(change: Change) -> Optional[float]:
+    """Qué fracción del activo ha cambiado (0,01 = un 1%; negativo = bajada).
 
-
-def quitar_compras_invisibles(changes: list[Change]) -> list[Change]:
-    """Quita las compras que no mueven el decimal del peso.
-
-    No es una operación que copiar: es el redondeo del `Invested` de eVaca (ver
-    el comentario de arriba). Los activos nuevos y los que desaparecen no se
-    tocan: que aparezca o desaparezca un activo siempre es una operación.
+    Se mide sobre las unidades totales del activo (tras `netear` hay un solo
+    cambio por activo). `None` si no se puede medir.
     """
-    return [change for change in changes if not es_compra_invisible(change)]
+    if change.before is None or change.after is None or change.before.units <= 0:
+        return None
+    return (change.after.units - change.before.units) / change.before.units
+
+
+def es_cambio_invisible(change: Change) -> bool:
+    """¿Es un cambio que no se puede ni enseñar ni copiar?
+
+    Compras y ventas por igual: cualquier movimiento por debajo del 0,05% del
+    activo es ruido de eVaca (o una operación tan pequeña que no se copia). Las
+    compras, además, se descartan si el peso se lee igual a dos decimales.
+    """
+    if change.kind not in ("increased", "reduced"):
+        return False
+    relativa = _variacion_relativa(change)
+    if relativa is not None and abs(relativa) < CAMBIO_MINIMO_RELATIVO:
+        return True
+    if change.kind == "increased":
+        return _mismo_peso(change.weight_before, change.weight_after)
+    return False
+
+
+def quitar_cambios_invisibles(changes: list[Change]) -> list[Change]:
+    """Quita los cambios que no mueven el decimal o que son ruido.
+
+    No son operaciones que copiar: es el redondeo/normalización del `Invested`
+    de eVaca (ver el comentario de arriba). Los activos nuevos y los que
+    desaparecen no se tocan: que aparezca o desaparezca un activo siempre es una
+    operación.
+
+    Hay que llamarlo **después** de `split_adjustment` y **antes** del histórico
+    (ver el comentario).
+    """
+    return [change for change in changes if not es_cambio_invisible(change)]
 
 
 # ---------------------------------------------------------------------- #

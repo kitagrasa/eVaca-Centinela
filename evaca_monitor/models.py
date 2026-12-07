@@ -21,7 +21,10 @@ UNITS_DECIMALS = 8
 # Cuántos decimales se enseñan del peso en el mensaje. Es también la precisión
 # a la que se decide si un cambio "se ve": una compra que no mueve este decimal
 # no se puede contar (el mensaje diría el mismo porcentaje dos veces) y no hay
-# nada que copiar. Ver `diff.quitar_compras_invisibles`.
+# nada que copiar. Además de esta regla, `diff.CAMBIO_MINIMO_RELATIVO` (0,05%)
+# descarta todo movimiento diminuto, sea subida o bajada, aunque mueva el
+# decimal. Ver `diff.quitar_cambios_invisibles` (se aplica después del detector
+# de ajustes).
 PESO_DECIMALES = 2
 
 

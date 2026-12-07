@@ -160,11 +160,12 @@ def _weight_line(change: Change) -> str:
 def _weight_pair(antes: float, ahora: float) -> str:
     """«16,67% → 17,80%», con los decimales que hagan falta para distinguirlos.
 
-    Los cambios de milésimas (redondeo de eVaca) no llegan aquí: el monitor los
-    descarta antes con `diff.quitar_compras_invisibles`. Si aun así los dos
-    pesos se leen igual a dos decimales —una bajada pequeña que el histórico sí
-    respalda—, se enseñan tres o cuatro antes que repetir el mismo número dos
-    veces: repetido parece un fallo y no dice cuánto ha cambiado.
+    Los cambios de milésimas (redondeo de eVaca y movimientos por debajo del
+    0,05%) no llegan aquí: el monitor los descarta antes con
+    `diff.quitar_cambios_invisibles`. Si aun así los dos pesos se leen igual a
+    dos decimales —una bajada pequeña que el histórico sí respalda—, se enseñan
+    tres o cuatro antes que repetir el mismo número dos veces: repetido parece
+    un fallo y no dice cuánto ha cambiado.
     """
     for decimales in range(PESO_DECIMALES, PESO_DECIMALES + 3):
         izquierda = format_number(antes, decimales)

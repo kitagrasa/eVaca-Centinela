@@ -18,9 +18,9 @@ from .client import (
 from .cooldown import CooldownStore, error_key
 from .diff import (
     diff_snapshots,
-    es_compra_invisible,
+    es_cambio_invisible,
     netear,
-    quitar_compras_invisibles,
+    quitar_cambios_invisibles,
     split_adjustment,
 )
 from .historial import arbitrar
@@ -218,17 +218,27 @@ class Monitor:
             # parcial de 1. En los largos el diff ya da un solo cambio por
             # activo (compara totales); en los cortos junta las posiciones.
             changes = netear(diff_snapshots(previous, snapshot))
-            # eVaca publica el `Invested` redondeado, así que a veces un activo
-            # sube milésimas sin que su dueño haya comprado (26/10/2026: dos
-            # "COMPRA PARCIAL" con el mismo porcentaje antes y después). Una
-            # compra que no mueve el decimal con el que se enseña el peso no se
-            # puede contar ni hay nada que copiar: fuera. Se guarda igualmente
-            # la foto nueva, así que no se repite en la pasada siguiente.
-            invisibles = [change for change in changes if es_compra_invisible(change)]
+            # El ajuste proporcional se busca ANTES de descartar los cambios de
+            # redondeo: esas milésimas son justo la prueba de que el movimiento
+            # es un ajuste de toda la cartera. Si se quitan primero, el detector
+            # solo ve los que quedan, pierde el factor común y el resto sale
+            # como operaciones (07/12/2026: TLT 16,78% y ETOR 4,64%
+            # anunciados como COMPRA PARCIAL tras un reajuste del 0,0066%).
+            changes, adjustment = split_adjustment(
+                changes,
+                total_positions=len(previous.assets),
+                total_assets=len(previous.instrument_ids),
+            )
+            # Ya sin el ajuste, fuera los cambios que no se pueden enseñar ni
+            # copiar: las compras que no mueven el decimal del peso y todo
+            # movimiento por debajo de `diff.CAMBIO_MINIMO_RELATIVO` (0,05%),
+            # sea subida o bajada. Se guarda igualmente la foto nueva, así que
+            # no se repiten en la pasada siguiente.
+            invisibles = [change for change in changes if es_cambio_invisible(change)]
             if invisibles:
-                changes = quitar_compras_invisibles(changes)
+                changes = quitar_cambios_invisibles(changes)
                 log.info(
-                    "%s: %d compra(s) de redondeo descartada(s): %s",
+                    "%s: %d cambio(s) de redondeo descartado(s): %s",
                     user.username,
                     len(invisibles),
                     ", ".join(
@@ -237,11 +247,6 @@ class Monitor:
                         for c in invisibles
                     ),
                 )
-            changes, adjustment = split_adjustment(
-                changes,
-                total_positions=len(previous.assets),
-                total_assets=len(previous.instrument_ids),
-            )
             # El histórico se pide en toda pasada en la que se pueda: es el
             # árbitro de las bajadas pequeñas (recortes de eVaca que no son
             # ventas). Una sola petición cubre toda la cartera.

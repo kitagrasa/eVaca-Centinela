@@ -704,6 +704,62 @@ def test_una_compra_de_redondeo_no_estorba_a_una_compra_de_verdad(tmp_path):
     assert "11,00% → 12,00%" in avisos[0]
 
 
+def _pasada_con(state, avisos, unidades, *, cierres=None):
+    """Una pasada con los activos que diga `unidades` (id -> total invertido)."""
+    cartera, posiciones = _cartera_de(unidades)
+    session = FakeSession(cartera=cartera, posiciones=posiciones, cierres=cierres)
+    client = EvacaClient(delay=0.0, session=session)
+    reporte = Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])[0]
+    client.close()
+    return reporte, session
+
+
+def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
+    """07/12/2026: reajuste del 0,0066% en toda la cartera + una compra real.
+
+    El reajuste movió todas las posiciones, pero solo las que estaban pegadas a
+    un escalón de 0,01 (TLT 16,78% y ETOR 4,64%) cambiaban de decimal. Antes
+    salían como COMPRA PARCIAL porque el filtro de cambios invisibles corría
+    antes que el detector de ajustes y le quitaba la prueba. Ahora se detecta el
+    ajuste y solo se avisa la compra de verdad.
+    """
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    antes = {1002: 16.784363, 1003: 4.644902, 1004: 0.29, 1005: 0.58, 1006: 11.0}
+    _pasada_con(state, avisos, antes)  # línea base
+    avisos.clear()
+
+    factor = 1.0000655
+    despues = {iid: unidades * factor for iid, unidades in antes.items()}
+    despues[1004] = 0.56  # compra real (casi el doble)
+    reporte, _ = _pasada_con(state, avisos, despues, cierres=[])
+
+    assert reporte.adjustment is not None
+    assert reporte.adjustment.positions == 4
+    assert [c.instrument_id for c in reporte.changes] == [1004]
+    assert len(avisos) == 1
+    assert "COMPRA PARCIAL" in avisos[0]
+    assert "16,78%" not in avisos[0], avisos[0]
+
+
+def test_una_bajada_de_milesimas_no_se_avisa_ni_con_cierres(tmp_path):
+    """0,02% de bajada es ruido aunque el histórico diga que hubo un cierre."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    _pasada_arbitro(state, avisos, UNA)  # línea base
+    avisos.clear()
+
+    reporte, _ = _pasada_arbitro(
+        state,
+        avisos,
+        {**UNA, 1002: 0.9998},
+        cierres=[{"InstrumentID": 1002, "TotalNumberOfPositions": 1}],
+    )
+
+    assert reporte.changes == []
+    assert avisos == []
+
+
 def test_la_marca_de_agua_se_guarda_y_es_la_que_se_usa(tmp_path):
     """El histórico se pide "desde la foto anterior", no desde el principio."""
     state = State(path=tmp_path / "state.json")

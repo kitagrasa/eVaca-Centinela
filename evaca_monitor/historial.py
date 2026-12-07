@@ -10,6 +10,11 @@ El histórico público de cierres sí los distingue: un recorte proporcional no
 deja ningún apunte, y una venta de verdad sí (el 20/10/2026, con 36 posiciones
 recortadas, el histórico tenía un solo cierre: el de Gulf Keystone).
 
+Ojo con el orden: lo que llega aquí ya viene filtrado. `diff.quitar_cambios_invisibles`
+ha descartado antes los movimientos por debajo del 0,05% (ruido de eVaca), así
+que este árbitro decide sobre las bajadas de entre el 0,05% y el 1%; las de más
+del 1% se avisan siempre.
+
 Cómo se usa aquí: **no se toca lo que el detector de ajustes ya explica**. Solo
 se llama a este módulo con las bajadas que han quedado sueltas, y para cada una
 se pregunta si su activo tiene un cierre en el histórico que la respalde.
