@@ -12,6 +12,7 @@
       <tr><th>Date</th><th>Close</th></tr>
     </thead>
     <tbody>
+      <tr data-kind=   "D"   rentab=    "0.81"   ><td>   2026-12-08   </td><td>   439.1667   </td></tr>
       <tr data-kind=   "D"   rentab=   "-1.57"   ><td>   2026-12-07   </td><td>   435.6380   </td></tr>
       <tr data-kind=   "D"   rentab=    "0.04"   ><td>   2026-12-06   </td><td>   442.5867   </td></tr>
       <tr data-kind=   "D"   rentab=   "-0.05"   ><td>   2026-12-05   </td><td>   442.4097   </td></tr>
