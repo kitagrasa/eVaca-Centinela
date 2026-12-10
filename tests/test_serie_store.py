@@ -11,6 +11,8 @@ import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import pytest
+
 from evaca_monitor import serie_store
 from evaca_monitor.serie import (
     KIND_BASE,
@@ -18,6 +20,7 @@ from evaca_monitor.serie import (
     KIND_DAY,
     KIND_MONTH,
     PriceRow,
+    SeriesError,
 )
 from evaca_monitor.serie_store import SerieData
 
@@ -299,3 +302,35 @@ def test_el_state_guarda_el_ultimo_mes_avisado_por_id(tmp_path: Path) -> None:
     serie_store.save_state(ruta, estado)
 
     assert serie_store.load_state(ruta) == estado
+
+
+def test_un_json_corrupto_no_se_confunde_con_una_serie_nueva(
+    tmp_path: Path,
+) -> None:
+    """Un fichero roto no puede sobrescribirse como si fuera el primero.
+
+    Antes se cargaba como vacío, se volvía a pedir stats y se guardaba encima:
+    se perdían el histórico anterior a la ventana del chart y la auditoría.
+    """
+    ruta = tmp_path / "serie.json"
+    original = '{"version": 2, "history": ['
+    ruta.write_text(original, encoding="utf-8")
+
+    with pytest.raises(SeriesError):
+        serie_store.load_serie(ruta, "uno")
+
+    assert ruta.read_text(encoding="utf-8") == original
+
+
+def test_una_version_no_numerica_no_rompe_la_carga(tmp_path: Path) -> None:
+    ruta = tmp_path / "serie.json"
+    ruta.write_text(
+        json.dumps({"version": "v2", "history": []}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    datos = serie_store.load_serie(ruta, "uno")
+
+    assert datos.version == serie_store.DATA_FILE_VERSION
+    assert datos.history == []
+

@@ -34,7 +34,6 @@ import statistics
 from typing import Optional
 
 from .models import (
-    PESO_DECIMALES,
     UNITS_DECIMALS,
     Adjustment,
     Asset,
@@ -248,25 +247,25 @@ def netear(changes: list[Change]) -> list[Change]:
 
 
 # ---------------------------------------------------------------------- #
-# Cambios que no se ven: el redondeo de `Invested`
+# Cambios por debajo del umbral: no se avisan
 # ---------------------------------------------------------------------- #
-# eVaca publica el `Invested` con 6 decimales sobre una cartera normalizada a
-# 100, así que de vez en cuando un activo se mueve milésimas sin que su dueño
-# haya operado: es redondeo o un reajuste, no una operación. El 26/10/2026
-# llegaron dos "COMPRA PARCIAL" (Harbour Energy y un ETF del NASDAQ 100) que
-# enseñaban el mismo porcentaje antes y después.
+# El peso de un activo (`invested_pct`) ya es un porcentaje del total de la
+# cartera: eVaca publica el `Invested` normalizado a 100. Así que "0,5 puntos"
+# son, por ejemplo, 5,00% -> 5,50%. El aviso solo sale si el peso del activo
+# cambia al menos esos 0,5 puntos (`alerts.min_change_pct` en watchlist.yml).
 #
-# El 07/12/2026 se vio el caso incómodo: eVaca reajustó TODAS las posiciones un
-# 0,0066% y dos de ellas (TLT 16,78% y ETOR 4,64%) cruzaron justo el escalón de
-# 0,01, así que el filtro de "mismo decimal" las dejó pasar y se anunciaron como
-# COMPRA PARCIAL. Por eso hay tres reglas, no una:
+# Por qué un umbral:
+#   * eVaca toca las unidades por su cuenta (reajustes del 0,0066% al 0,30%)
+#     sin que su dueño haya operado. El 26/10/2026 llegaron dos "COMPRA
+#     PARCIAL" con el mismo porcentaje antes y después; el 07/12/2026 un
+#     reajuste del 0,0066% se coló como dos compras (TLT y ETOR) porque cruzó
+#     el escalón de 0,01.
+#   * Una operación por debajo de 0,5 puntos del total de la cartera no se
+#     puede copiar de forma útil: en una cartera de 140 activos, 0,5 puntos es
+#     casi el 70% de una posición media.
 #
-#   * si el peso se enseña igual a 2 decimales, no hay nada que contar;
-#   * si la subida es menor que CAMBIO_MINIMO_RELATIVO (0,05% del activo),
-#     tampoco: es ruido de normalización (o una compra que no se puede copiar);
-#   * si la bajada es menor que ese mismo 0,05%, tampoco: es el mismo ruido por
-#     el otro lado y no hay nada que copiar. Las bajadas mayores siguen pasando
-#     por `historial.arbitrar`, que es quien distingue un recorte de una venta.
+# El umbral vale igual para compras y ventas, y se mide como |después - antes|.
+# Un cambio de 0,4999 no avisa; uno de 0,5, sí.
 #
 # IMPORTANTE: este filtro se aplica DESPUÉS de `split_adjustment`, nunca antes.
 # Los cambios diminutos son justo la prueba de que el movimiento es un ajuste
@@ -275,62 +274,55 @@ def netear(changes: list[Change]) -> list[Change]:
 # operaciones (fue el fallo del 07/12/2026).
 #
 # Los activos nuevos y los que desaparecen no se filtran nunca: que aparezca o
-# desaparezca un activo siempre es una operación.
+# desaparezca un activo siempre es una operación, aunque pese menos de 0,5.
 
-# Qué fracción del activo tiene que cambiar como mínimo para que cuente. Los
-# reajustes de eVaca que se han medido van del 0,0066% al 0,30%; el 0,05% deja
-# margen por encima del ruido pequeño y sigue cogiendo las operaciones que
-# merece la pena copiar (esas son mucho mayores).
-CAMBIO_MINIMO_RELATIVO = 0.0005
+# Umbral por defecto, en puntos de peso de la cartera. Se puede cambiar en
+# watchlist.yml (`alerts.min_change_pct`).
+CAMBIO_MINIMO_POR_DEFECTO = 0.5
 
-
-def _mismo_peso(antes: Optional[float], ahora: Optional[float]) -> bool:
-    """¿Los dos pesos se enseñan con el mismo número?"""
-    if antes is None or ahora is None:
-        return False
-    return round(antes, PESO_DECIMALES) == round(ahora, PESO_DECIMALES)
+# Margen para comparar: el peso se guarda con 4 decimales y restar dos pesos en
+# coma flotante puede dar 0,4999999999999999 cuando la diferencia real es 0,5.
+TOLERANCIA_UMBRAL = 1e-9
 
 
-def _variacion_relativa(change: Change) -> Optional[float]:
-    """Qué fracción del activo ha cambiado (0,01 = un 1%; negativo = bajada).
+def _variacion_peso(change: Change) -> Optional[float]:
+    """Cuánto se mueve el peso del activo, en puntos (0,5 = medio punto).
 
-    Se mide sobre las unidades totales del activo (tras `netear` hay un solo
-    cambio por activo). `None` si no se puede medir.
+    Negativo si baja. `None` si el activo aparece o desaparece: esos cambios no
+    se miden con este umbral (se avisan siempre).
     """
-    if change.before is None or change.after is None or change.before.units <= 0:
+    if change.before is None or change.after is None:
         return None
-    return (change.after.units - change.before.units) / change.before.units
+    return change.after.invested_pct - change.before.invested_pct
 
 
-def es_cambio_invisible(change: Change) -> bool:
-    """¿Es un cambio que no se puede ni enseñar ni copiar?
+def es_cambio_pequeno(
+    change: Change, *, umbral: float = CAMBIO_MINIMO_POR_DEFECTO
+) -> bool:
+    """¿El cambio no llega al umbral y no hay que avisarlo?
 
-    Compras y ventas por igual: cualquier movimiento por debajo del 0,05% del
-    activo es ruido de eVaca (o una operación tan pequeña que no se copia). Las
-    compras, además, se descartan si el peso se lee igual a dos decimales.
+    Da igual que sea compra o venta. Los activos nuevos y los que desaparecen
+    nunca son "pequeños": que aparezca o desaparezca un activo siempre se avisa.
     """
-    if change.kind not in ("increased", "reduced"):
+    variacion = _variacion_peso(change)
+    if variacion is None:
         return False
-    relativa = _variacion_relativa(change)
-    if relativa is not None and abs(relativa) < CAMBIO_MINIMO_RELATIVO:
-        return True
-    if change.kind == "increased":
-        return _mismo_peso(change.weight_before, change.weight_after)
-    return False
+    return abs(variacion) + TOLERANCIA_UMBRAL < umbral
 
 
-def quitar_cambios_invisibles(changes: list[Change]) -> list[Change]:
-    """Quita los cambios que no mueven el decimal o que son ruido.
+def quitar_cambios_pequenos(
+    changes: list[Change], *, umbral: float = CAMBIO_MINIMO_POR_DEFECTO
+) -> list[Change]:
+    """Quita los cambios que no llegan al umbral de aviso.
 
-    No son operaciones que copiar: es el redondeo/normalización del `Invested`
-    de eVaca (ver el comentario de arriba). Los activos nuevos y los que
-    desaparecen no se tocan: que aparezca o desaparezca un activo siempre es una
-    operación.
-
-    Hay que llamarlo **después** de `split_adjustment` y **antes** del histórico
-    (ver el comentario).
+    Se llama **después** de `split_adjustment` y **antes** del histórico (ver el
+    comentario). Los activos nuevos y los que desaparecen no se tocan.
     """
-    return [change for change in changes if not es_cambio_invisible(change)]
+    return [
+        change
+        for change in changes
+        if not es_cambio_pequeno(change, umbral=umbral)
+    ]
 
 
 # ---------------------------------------------------------------------- #

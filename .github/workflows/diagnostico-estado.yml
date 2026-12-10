@@ -16,6 +16,9 @@ name: Diagnóstico de la credencial de estado
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   diagnostico:
     runs-on: ubuntu-latest
@@ -28,7 +31,7 @@ jobs:
       - name: ¿Están los secretos definidos?
         id: secretos
         env:
-          STATE_REPO: ${{ secrets.STATE_REPO }}
+          STATE_REPO: ${{ secrets.STATE_REPO || vars.STATE_REPO }}
           STATE_DEPLOY_KEY: ${{ secrets.STATE_DEPLOY_KEY }}
           STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
         run: |
@@ -128,7 +131,7 @@ jobs:
       # ------------------------------------------------------------------
       - name: Probar la conexión con GitHub
         env:
-          STATE_REPO: ${{ secrets.STATE_REPO }}
+          STATE_REPO: ${{ secrets.STATE_REPO || vars.STATE_REPO }}
           STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
           CREDENCIAL: ${{ steps.secretos.outputs.credencial }}
         run: |
@@ -255,10 +258,10 @@ jobs:
       # ------------------------------------------------------------------
       - name: ¿Está la lista de personas en el repositorio de estado?
         env:
-          STATE_REPO: ${{ secrets.STATE_REPO }}
+          STATE_REPO: ${{ secrets.STATE_REPO || vars.STATE_REPO }}
           STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
           CREDENCIAL: ${{ steps.secretos.outputs.credencial }}
-          STATE_BRANCH: main
+          STATE_BRANCH: ${{ vars.STATE_BRANCH || 'main' }}
         run: |
           set -e
 

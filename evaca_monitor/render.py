@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, tzinfo, timezone
 from html import escape
-from typing import Iterable, Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import KIND_ORDER, PESO_DECIMALES, Change, EvacaUser, Snapshot
@@ -160,12 +160,11 @@ def _weight_line(change: Change) -> str:
 def _weight_pair(antes: float, ahora: float) -> str:
     """«16,67% → 17,80%», con los decimales que hagan falta para distinguirlos.
 
-    Los cambios de milésimas (redondeo de eVaca y movimientos por debajo del
-    0,05%) no llegan aquí: el monitor los descarta antes con
-    `diff.quitar_cambios_invisibles`. Si aun así los dos pesos se leen igual a
-    dos decimales —una bajada pequeña que el histórico sí respalda—, se enseñan
-    tres o cuatro antes que repetir el mismo número dos veces: repetido parece
-    un fallo y no dice cuánto ha cambiado.
+    Los cambios por debajo del umbral de aviso (0,5 puntos de peso por defecto)
+    no llegan aquí: el monitor los descarta antes con
+    `diff.quitar_cambios_pequenos`. Si aun así los dos pesos se leen igual a
+    dos decimales, se enseñan tres o cuatro antes que repetir el mismo número
+    dos veces: repetido parece un fallo y no dice cuánto ha cambiado.
     """
     for decimales in range(PESO_DECIMALES, PESO_DECIMALES + 3):
         izquierda = format_number(antes, decimales)
@@ -368,10 +367,3 @@ def render_portfolio_table(
             f"{etiqueta:<36}{lado:>7}{format_weight(asset.invested_pct):>10}"
         )
     return "\n".join(lineas) + "\n"
-
-
-def summarize_changes(changes: Iterable[Change]) -> str:
-    """Línea corta para los logs."""
-    return ", ".join(
-        f"{c.kind}:{c.instrument_id}{'/corto' if c.is_short else ''}" for c in changes
-    )

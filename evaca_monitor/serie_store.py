@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from .serie import PriceRow, serie_id
+from .serie import PriceRow, SeriesError, serie_id
 
 # Versión del formato de data/series/<id>.json.
 # v2 añade el chart crudo, la auditoría de cada mes y `chart_fetched_at`.
@@ -77,10 +77,17 @@ def parse_iso(valor: Any) -> datetime | None:
 # Lectura y escritura
 # ---------------------------------------------------------------------- #
 def read_json(ruta: Path, default: Any = None) -> Any:
-    """Lee un JSON; si no existe o está roto, devuelve el valor por defecto."""
+    """Lee un JSON; si no existe o está roto, devuelve el valor por defecto.
+
+    Un fichero ilegible (permisos, codificación) tampoco debe tumbar la pasada:
+    se trata como ausente. Para las series hay una lectura estricta
+    (`load_serie`), porque ahí sobrescribir un fichero dañado perdería datos.
+    """
     try:
         texto = ruta.read_text(encoding="utf-8")
     except FileNotFoundError:
+        return default
+    except (OSError, UnicodeDecodeError):
         return default
     try:
         return json.loads(texto)
@@ -203,7 +210,10 @@ class SerieData:
         datos = cls(serie=serie)
         if not isinstance(raw, dict):
             return datos
-        datos.version = int(raw.get("version") or DATA_FILE_VERSION)
+        try:
+            datos.version = int(raw.get("version") or DATA_FILE_VERSION)
+        except (TypeError, ValueError):
+            datos.version = DATA_FILE_VERSION
         datos.updated_at = _texto(raw.get("updated_at"))
         datos.fetched_at = _texto(raw.get("fetched_at"))
         datos.chart_fetched_at = _texto(raw.get("chart_fetched_at"))
@@ -228,8 +238,24 @@ class SerieData:
 
 
 def load_serie(ruta: Path, serie: str) -> SerieData:
-    """Carga data/series/<id>.json; si no existe, devuelve un archivo vacío."""
-    return SerieData.from_dict(read_json(ruta, default={}), serie)
+    """Carga data/series/<id>.json.
+
+    Si el fichero no existe, devuelve uno vacío. Si existe pero no se puede
+    leer o no es JSON válido, **lanza** `SeriesError`: tratarlo como vacío y
+    volver a escribirlo borraría el histórico anterior a la ventana del chart
+    y la auditoría de los meses, sin ningún aviso.
+    """
+    if not ruta.exists():
+        return SerieData(serie=serie)
+    try:
+        texto = ruta.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SeriesError(f"no puedo leer {ruta.name}: {exc}") from exc
+    try:
+        raw = json.loads(texto)
+    except json.JSONDecodeError as exc:
+        raise SeriesError(f"{ruta.name} no es JSON válido: {exc}") from exc
+    return SerieData.from_dict(raw, serie)
 
 
 def save_serie(ruta: Path, datos: SerieData) -> None:

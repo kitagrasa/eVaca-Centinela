@@ -38,11 +38,14 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 # Tipos de fila admitidos en el histórico.
 KIND_BASE = "base"
@@ -164,7 +167,7 @@ class PriceRow:
             tipo = str(raw["kind"])
         except (KeyError, TypeError, ValueError):
             return None
-        if tipo not in KINDS or not cierre > 0:
+        if tipo not in KINDS or not math.isfinite(cierre) or not cierre > 0:
             return None
         return cls(date=fecha, close=round(cierre, 4), kind=tipo)
 
@@ -448,20 +451,51 @@ def build_series_full(
     primera = (meses[0].start.year, meses[0].start.month)
     base_chart = ultimo_mes.get(_prev_month(primera))
 
+    # Un mes con cierre `M` guardado que ya no viene en stats (respuesta
+    # incompleta o mes retirado) no puede desaparecer de la cadena: si se
+    # omite, todos los cierres posteriores se recalculan con otro punto de
+    # partida. Se conserva su cierre guardado y se sigue desde ahí.
+    por_clave = {(mes.start.year, mes.start.month): mes for mes in meses}
+    ausentes = {
+        clave: cierre
+        for clave, cierre in cierres.items()
+        if clave not in por_clave and primera <= clave < clave_actual
+    }
+
     # Meses cuyos días de chart se han decidido en esta pasada. Los que no
     # estén aquí conservan sus `C`/`D` guardados: si el chart falla o una
     # ventana antigua ya no lo cubre, lo publicado no se borra.
     decididos: set[tuple[int, int]] = set()
     auditoria: dict[str, dict[str, Any]] = {}
 
-    for mes in meses:
-        clave = (mes.start.year, mes.start.month)
+    for clave in sorted(set(por_clave) | set(ausentes)):
         if clave >= clave_actual:
             continue
 
-        ganancia = stats.get(clave)
-        if ganancia is None:  # pragma: no cover - clean_monthly lo garantiza
+        mes = por_clave.get(clave)
+        if mes is None:
+            # Sin stats no hay cierre nuevo que aplicar: se conserva el `M`
+            # guardado para que la serie no se descuadre en silencio.
+            cierre_mes = round(ausentes[clave], 4)
+            ganancia_guardada = _gain_from_close(cierre_mes, cierre_previo)
+            ultimo_dia = _last_day(date(clave[0], clave[1], 1))
+            filas[ultimo_dia] = PriceRow(
+                date=ultimo_dia,
+                close=cierre_mes,
+                kind=KIND_MONTH,
+                gain=ganancia_guardada if ganancia_guardada is not None else 0.0,
+            )
+            log.warning(
+                "%04d-%02d: el mes no viene en stats; se conserva su cierre guardado",
+                clave[0],
+                clave[1],
+            )
+            cierre_previo = cierre_mes
+            decididos.add(clave)
+            base_chart = None
             continue
+
+        ganancia = stats[clave]
         ultimo_dia = _last_day(mes.start)
         dias_chart = por_mes.get(clave)
 
@@ -470,7 +504,7 @@ def build_series_full(
             # guardados y el cierre de stats ha cambiado, se recalibran con su
             # misma forma; si no, el mes va solo con su cierre `M` y el
             # relleno `A` se calcula al vuelo en `daily_rows`.
-            cierre_mes = round(cierre_previo * (1 + ganancia / 100), 4)
+            cierre_mes = _cierre_mes(cierre_previo, ganancia)
             dias_guardados = guardadas.get(clave)
             cierre_guardado = cierres.get(clave)
             necesita = bool(
@@ -580,24 +614,17 @@ def build_series_full(
         # ventana es el cierre del primer día (no se usa el nivel inicial del
         # chart); si el chart empieza a mitad de mes, los días anteriores se
         # rellenan con `A` desde el cierre del mes anterior.
-        acumulado = cierre_previo
-        cierre_anterior = cierre_previo
-        for punto, retorno in zip(dias_chart, retornos, strict=False):
-            ajustado = 0.0 if retorno == 0.0 else (1 + retorno) * factor - 1
-            acumulado *= 1 + ajustado
-            if punto.date == ultimo_dia:
-                # El último día es el cierre mensual exacto; se añade abajo.
-                continue
-            cierre = round(acumulado, 4)
-            filas[punto.date] = PriceRow(
-                date=punto.date,
-                close=cierre,
-                kind=tipo_dia,
-                gain=_gain_from_close(cierre, cierre_anterior),
-            )
-            cierre_anterior = cierre
+        for fila in _calibrar_dias(
+            [punto.date for punto in dias_chart],
+            retornos,
+            factor,
+            cierre_previo,
+            ultimo_dia=ultimo_dia,
+            tipo_dia=tipo_dia,
+        ):
+            filas[fila.date] = fila
 
-        cierre_mes = round(cierre_previo * (1 + ganancia / 100), 4)
+        cierre_mes = _cierre_mes(cierre_previo, ganancia)
         filas[ultimo_dia] = PriceRow(
             date=ultimo_dia,
             close=cierre_mes,
@@ -914,6 +941,47 @@ def _factor(ganancia: float, chart_pct: float, n: int) -> float | None:
         return None
 
 
+def _cierre_mes(cierre_previo: float, ganancia: float) -> float:
+    """Cierre del mes a partir del anterior y su rentabilidad (4 decimales)."""
+    return round(cierre_previo * (1 + ganancia / 100), 4)
+
+
+def _calibrar_dias(
+    fechas: Sequence[date],
+    retornos: Sequence[float],
+    factor: float,
+    cierre_previo: float,
+    *,
+    ultimo_dia: date,
+    tipo_dia: str,
+) -> list[PriceRow]:
+    """Días de un mes calibrado; el cierre `M` se añade aparte.
+
+    Es el mismo cálculo para el chart y para los días guardados de un mes que
+    el chart ya no cubre: un factor constante sobre cada retorno y el último
+    día se deja al cierre exacto de stats.
+    """
+    filas: list[PriceRow] = []
+    acumulado = cierre_previo
+    cierre_anterior = cierre_previo
+    for fecha, retorno in zip(fechas, retornos, strict=False):
+        ajustado = 0.0 if retorno == 0.0 else (1 + retorno) * factor - 1
+        acumulado *= 1 + ajustado
+        if fecha == ultimo_dia:
+            continue
+        cierre = round(acumulado, 4)
+        filas.append(
+            PriceRow(
+                date=fecha,
+                close=cierre,
+                kind=tipo_dia,
+                gain=_gain_from_close(cierre, cierre_anterior),
+            )
+        )
+        cierre_anterior = cierre
+    return filas
+
+
 def _add_plain_month(
     filas: dict[date, PriceRow],
     mes: MonthGain,
@@ -925,7 +993,7 @@ def _add_plain_month(
     No se copia el cierre del mes anterior en el día 1: el relleno `A` de
     `daily_rows` interpola entre ese cierre y el de este mes.
     """
-    cierre = round(cierre_previo * (1 + ganancia / 100), 4)
+    cierre = _cierre_mes(cierre_previo, ganancia)
     filas[_last_day(mes.start)] = PriceRow(
         date=_last_day(mes.start),
         close=cierre,
@@ -978,27 +1046,15 @@ def _recalibrar_mes(
         return None
 
     tipo_dia = KIND_DAY if factor == 1.0 else KIND_CALIBRATED
-    filas: list[PriceRow] = []
-    acumulado = cierre_previo
-    cierre_anterior = cierre_previo
-    for fila, retorno in zip(dias, retornos, strict=False):
-        ajustado = 0.0 if retorno == 0.0 else (1 + retorno) * factor - 1
-        acumulado *= 1 + ajustado
-        if fila.date == ultimo_dia:
-            # El último día es el cierre mensual exacto; se añade abajo.
-            continue
-        cierre = round(acumulado, 4)
-        filas.append(
-            PriceRow(
-                date=fila.date,
-                close=cierre,
-                kind=tipo_dia,
-                gain=_gain_from_close(cierre, cierre_anterior),
-            )
-        )
-        cierre_anterior = cierre
-
-    cierre_mes = round(cierre_previo * (1 + ganancia / 100), 4)
+    filas = _calibrar_dias(
+        [fila.date for fila in dias],
+        retornos,
+        factor,
+        cierre_previo,
+        ultimo_dia=ultimo_dia,
+        tipo_dia=tipo_dia,
+    )
+    cierre_mes = _cierre_mes(cierre_previo, ganancia)
     filas.append(
         PriceRow(
             date=ultimo_dia,
@@ -1046,13 +1102,21 @@ def _parse_timestamp(valor: Any) -> str | None:
 
 
 def _parse_gain(valor: Any) -> float | None:
-    """Convierte la rentabilidad a número, descartando booleanos y basura."""
+    """Convierte la rentabilidad a número, descartando booleanos y basura.
+
+    `NaN`, `Infinity` y una pérdida del 100% o más no son cierres válidos: se
+    descartan aquí para que no acaben en el JSON (Python escribe `NaN`, que no
+    es JSON válido) ni dejen un cierre no positivo que rompa la serie.
+    """
     if isinstance(valor, bool) or valor is None:
         return None
     try:
-        return float(valor)
+        numero = float(valor)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(numero) or numero <= -100:
+        return None
+    return numero
 
 
 def _parse_equity(valor: Any) -> float | None:

@@ -1213,3 +1213,61 @@ def test_un_mes_sin_adaptacion_conserva_los_dias_de_chart(hoy: date) -> None:
     assert abril[-1].kind == KIND_MONTH
     assert abril[-1].close == 100.0
     assert all(fila.kind != KIND_CALIBRATED for fila in resultado.rows)
+
+
+def test_un_mes_que_desaparece_de_stats_conserva_su_cierre(hoy: date) -> None:
+    """Un mes ausente no puede desplazar todos los cierres posteriores.
+
+    Antes se recorría solo lo que traía stats: el mes desaparecido se omitía y
+    la serie seguía encadenando desde el anterior, así que todos los cierres
+    siguientes cambiaban en silencio.
+    """
+    meses = [mes(2025, 4, 10.0), mes(2025, 5, 5.0), mes(2025, 6, -2.0)]
+    primera = build_series_full(meses, today=hoy)
+    antes = {fila.date: fila for fila in primera.rows}
+
+    # La siguiente respuesta de stats se ha dejado mayo.
+    segunda = build_series_full(
+        [mes(2025, 4, 10.0), mes(2025, 6, -2.0)],
+        today=hoy,
+        history=primera.rows,
+    )
+    despues = {fila.date: fila for fila in segunda.rows}
+
+    mayo = date(2025, 5, 31)
+    junio = date(2025, 6, 30)
+    assert despues[mayo].kind == KIND_MONTH
+    assert despues[mayo].close == antes[mayo].close
+    assert despues[junio].close == antes[junio].close
+
+
+def test_descarta_rentabilidades_no_finitas() -> None:
+    """`NaN`, `Infinity` y una pérdida del 100% no son cierres válidos."""
+    payload = {
+        "monthly": [
+            {"start": "2025-04-01T00:00:00Z", "gain": float("nan")},
+            {"start": "2025-05-01T00:00:00Z", "gain": float("inf")},
+            {"start": "2025-06-01T00:00:00Z", "gain": -100.0},
+            {"start": "2025-07-01T00:00:00Z", "gain": 2.5},
+        ]
+    }
+
+    puntos = parse_monthly(payload)
+
+    assert [(p.start.year, p.start.month) for p in puntos] == [(2025, 7)]
+
+
+def test_una_fila_con_cierre_no_finito_se_descarta() -> None:
+    assert (
+        PriceRow.from_dict(
+            {"date": "2025-04-30", "close": float("nan"), "kind": KIND_MONTH}
+        )
+        is None
+    )
+    assert (
+        PriceRow.from_dict(
+            {"date": "2025-04-30", "close": float("inf"), "kind": KIND_MONTH}
+        )
+        is None
+    )
+

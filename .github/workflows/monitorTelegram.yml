@@ -64,14 +64,16 @@ on:
         description: "Olvidar el estado guardado (vuelve a mandar la línea base)"
         type: boolean
         default: false
+      forzar:
+        description: "Ejecutar aunque esté fuera del horario configurado"
+        type: boolean
+        default: false
 
-# Evita que dos ejecuciones se pisen al guardar el estado.
-#
-# TEMPORAL (desatasco): cada ejecución va en su PROPIO grupo, así una que se
-# quedó en cola no bloquea a las siguientes. Cuando la cola esté vacía, volver
-# a `group: eVaca-Centinela` (sin el sufijo) para recuperar la protección.
+# Una sola cola para todo lo que escribe el repositorio de estado. Así el
+# monitor y el de series no se pisan al guardar watchlist.md/Mapas.md, y dos
+# pasadas seguidas no pueden duplicar avisos ni revertir el estado.
 concurrency:
-  group: eVaca-Centinela-${{ github.run_id }}
+  group: eVaca-estado
   cancel-in-progress: false
 
 permissions:
@@ -83,8 +85,8 @@ jobs:
     timeout-minutes: 15
     env:
       # Rama del repositorio de estado donde se guarda la foto de las carteras.
-      # Si tu repositorio de estado usa 'master' en vez de 'main', cámbialo aquí.
-      STATE_BRANCH: main
+      # Se puede cambiar aquí o definir la variable STATE_BRANCH.
+      STATE_BRANCH: ${{ vars.STATE_BRANCH || 'main' }}
 
       # Compactar el historial del repositorio de estado.
       #
@@ -99,7 +101,7 @@ jobs:
 
     steps:
       - name: Descargar el código
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # IMPORTANTE: sin credenciales persistidas.
           #
@@ -115,7 +117,7 @@ jobs:
           persist-credentials: false
 
       - name: Preparar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -130,143 +132,14 @@ jobs:
       # ------------------------------------------------------------------
       - name: Preparar el estado
         id: estado
-        env:
-          STATE_REPO: ${{ secrets.STATE_REPO || vars.STATE_REPO }}
-          STATE_DEPLOY_KEY: ${{ secrets.STATE_DEPLOY_KEY }}
-          STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
-        run: |
-          set -e
+        uses: ./.github/actions/preparar-estado
+        with:
+          state_repo: ${{ secrets.STATE_REPO || vars.STATE_REPO }}
+          deploy_key: ${{ secrets.STATE_DEPLOY_KEY }}
+          repo_token: ${{ secrets.STATE_REPO_TOKEN }}
+          state_branch: ${{ vars.STATE_BRANCH || 'main' }}
+          permitir_modo_local: "true"
 
-          # Trae el estado del repositorio remoto, quedandose SOLO con el
-          # ultimo commit (no hace falta el historico para nada).
-          #
-          # --depth 1 : baja unicamente el ultimo commit.
-          # --branch  : imprescindible. Sin esto, git solo trae la rama por
-          #             defecto del remoto, que puede no ser la del estado
-          #             (por ejemplo si el repositorio se creo con 'master' y
-          #             el estado vive en 'main'). En ese caso el clon sale
-          #             VACIO y el monitor creeria que es la primera vez en
-          #             cada ejecucion: repetiria avisos sin parar.
-          #
-          # OJO: si la credencial falla (token caducado o revocado, clave mal
-          # puesta, repositorio renombrado) NO se empieza de cero. Empezar de
-          # cero es creer que es la primera vez: mandaria la linea base a todo
-          # el mundo y, peor, guardaria el estado real en ESTE repositorio, que
-          # es publico. Por eso primero se comprueba el acceso y, si no esta,
-          # el paso falla con un error claro.
-          clonar_estado() {
-            local url="$1"
-            rm -rf .state-repo
-
-            # 1) ¿La credencial sirve? `ls-remote` solo lee: no escribe nada.
-            if ! SALIDA_LS=$(git ls-remote --heads "$url" 2>&1); then
-              echo "::error::No puedo acceder a $STATE_REPO con la credencial configurada. Revisa: STATE_REPO (usuario/repositorio, sin https ni .git), que la credencial (STATE_DEPLOY_KEY o STATE_REPO_TOKEN) sea la correcta y siga vigente, y que la deploy key tenga 'Allow write access'. No se toca el estado a proposito: fallar aqui es mejor que empezar de cero y escribir el estado en el repositorio equivocado. El workflow 'Diagnostico de la credencial de estado' te dice cual de las dos cosas falla."
-              echo
-              echo "Lo que dice git (con la credencial tapada):"
-              echo "$SALIDA_LS" | sed -E 's#(x-access-token:|oauth2:)[^@]*#\1***#g' | head -5 | sed 's/^/  /'
-              echo
-              exit 1
-            fi
-
-            # 2) ¿Existe ya la rama del estado? Si no (repositorio recien
-            #    creado o vacio), es la primera vez: se empieza en local y el
-            #    primer push la creara.
-            if git ls-remote --heads "$url" | grep -q "refs/heads/$STATE_BRANCH$"; then
-              if ! git clone --quiet --depth 1 --branch "$STATE_BRANCH" "$url" .state-repo 2>/dev/null; then
-                echo "::error::La rama $STATE_BRANCH existe en $STATE_REPO pero no he podido clonarla. No se empieza de cero a proposito: revisa la credencial y la red, y vuelve a lanzar el workflow."
-                exit 1
-              fi
-              echo "Estado descargado (solo el ultimo commit)."
-            else
-              echo "El repositorio de estado no tiene todavia la rama $STATE_BRANCH: empiezo de cero (primera vez)."
-              mkdir -p .state-repo
-              git -C .state-repo init --quiet
-              git -C .state-repo remote add origin "$url"
-              git -C .state-repo checkout --quiet -B "$STATE_BRANCH"
-            fi
-          }
-
-          if [ -n "$STATE_REPO" ] && [ -n "$STATE_DEPLOY_KEY" ]; then
-            CREDENCIAL=deploy_key
-          elif [ -n "$STATE_REPO" ] && [ -n "$STATE_REPO_TOKEN" ]; then
-            CREDENCIAL=token
-          else
-            CREDENCIAL=ninguna
-          fi
-
-          if [ "$CREDENCIAL" = "deploy_key" ]; then
-            echo "Estado en $STATE_REPO, con clave SSH (deploy key)."
-
-            # Las claves públicas de GitHub se fijan aquí a propósito, en vez
-            # de usar 'ssh-keyscan'. Con ssh-keyscan la primera conexión se
-            # acepta sin comprobarla (TOFU), y ahí cabría un intermediario.
-            # Estas son las que publica GitHub en https://api.github.com/meta
-            mkdir -p ~/.ssh
-            chmod 700 ~/.ssh
-            cat > ~/.ssh/known_hosts <<'CLAVES_DE_GITHUB'
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          CLAVES_DE_GITHUB
-            chmod 600 ~/.ssh/known_hosts
-
-            # La clave privada se guarda con permisos restringidos: ssh se
-            # niega a usarla si es legible por otros.
-            printf '%s\n' "$STATE_DEPLOY_KEY" > ~/.ssh/state_key
-            chmod 600 ~/.ssh/state_key
-
-            # IMPORTANTE: git NO usa esta clave por su cuenta. Si no se le dice,
-            # busca las claves de siempre (~/.ssh/id_ed25519, id_rsa...) y el
-            # clon falla con 'Permission denied (publickey)' aunque la deploy
-            # key esté perfectamente puesta en GitHub.
-            #
-            # GIT_SSH_COMMAND vale para el clon; en el paso de guardar se
-            # configura core.sshCommand en el repositorio clonado.
-            export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/state_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
-            clonar_estado "git@github.com:${STATE_REPO}.git"
-            unset GIT_SSH_COMMAND
-
-            # Se guarda en la configuración del repositorio (no en la URL, y
-            # sin el secreto dentro) para que el push de más abajo la use sola.
-            git -C .state-repo config core.sshCommand \
-              "ssh -i $HOME/.ssh/state_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
-            echo "modo=repo_privado" >> "$GITHUB_OUTPUT"
-
-          elif [ "$CREDENCIAL" = "token" ]; then
-            echo "Estado en $STATE_REPO, con token."
-            clonar_estado \
-              "https://x-access-token:${STATE_REPO_TOKEN}@github.com/${STATE_REPO}.git"
-            # La URL deja de llevar el token (no queda en ningún sitio que se
-            # pueda imprimir), pero el push y el fetch previo necesitan
-            # autenticarse: sin persist-credentials en el checkout no hay otra
-            # credencial. Se guarda como cabecera en la config de ESTE clon,
-            # que es efímero y no se commitea.
-            git -C .state-repo config http.https://github.com/.extraheader \
-              "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STATE_REPO_TOKEN" | base64 -w0)"
-            git -C .state-repo remote set-url origin "https://github.com/${STATE_REPO}.git"
-            echo "modo=repo_privado" >> "$GITHUB_OUTPUT"
-
-          else
-            # Configuracion a medias (hay STATE_REPO o una credencial, pero no
-            # la pareja): NO se sigue en modo local. Seguir escribiria el
-            # estado real (a quien sigues y sus carteras) en este repositorio,
-            # que es publico. Mejor pararse y decirlo.
-            if [ -n "$STATE_REPO" ] || [ -n "$STATE_DEPLOY_KEY" ] || [ -n "$STATE_REPO_TOKEN" ]; then
-              echo "::error::Configuracion de estado a medias: STATE_REPO='${STATE_REPO:-vacio}', deploy key='$([ -n "$STATE_DEPLOY_KEY" ] && echo si || echo no)', token='$([ -n "$STATE_REPO_TOKEN" ] && echo si || echo no)'. Hacen falta STATE_REPO y UNA credencial (STATE_DEPLOY_KEY o STATE_REPO_TOKEN). No se sigue en modo local a proposito: guardaria el estado real en este repositorio, que es publico."
-              exit 1
-            fi
-            echo "Sin repositorio de estado configurado: el estado se guarda en este repositorio. Si este repositorio es publico, NO es seguro."
-            echo "modo=local" >> "$GITHUB_OUTPUT"
-          fi
-
-          if [ -d .state-repo ]; then
-            # Primera vez: el repositorio está vacío y hay que crear los ficheros.
-            [ -f .state-repo/state.json ]    || printf '{\n  "version": 3,\n  "instruments": {},\n  "users": {}\n}\n'    > .state-repo/state.json
-            [ -f .state-repo/cooldown.json ] || printf '{\n  "version": 1,\n  "sent": {}\n}\n' > .state-repo/cooldown.json
-
-            echo "state_path=.state-repo/state.json" >> "$GITHUB_OUTPUT"
-          else
-            echo "state_path=state/state.json" >> "$GITHUB_OUTPUT"
-          fi
 
       # ------------------------------------------------------------------
       # Aquí está todo el trabajo. Los secretos se leen del entorno.
@@ -275,6 +148,11 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Los inputs se pasan por entorno, nunca dentro del `run`: un valor
+          # con comillas o `$(...)` se ejecutaría como shell.
+          DRY_RUN: ${{ inputs.dry_run }}
+          RESET_STATE: ${{ inputs.reset_state }}
+          FORZAR: ${{ inputs.forzar }}
           # La dirección del sitio que se vigila. NO está en el repositorio (es
           # público): vive en el secreto DESTINO_BASE, y el código la lee de
           # aquí. Es el único dato que falta para saber qué se lee; también se
@@ -321,14 +199,16 @@ jobs:
           PY
 
           ARGS=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
-          if [ "${{ inputs.reset_state }}" = "true" ]; then
+          if [ "$RESET_STATE" = "true" ]; then
             ARGS="$ARGS --reset"
           fi
-          # Si lo lanzas a mano desde la pestaña Actions, se ejecuta siempre.
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          # El cron de cron-job.org no manda `forzar`, así que las pasadas
+          # automáticas respetan el horario de watchlist.yml. Para saltárselo
+          # a mano, se marca la casilla al lanzar el workflow.
+          if [ "$FORZAR" = "true" ]; then
             ARGS="$ARGS --force"
           fi
           python -m evaca_monitor check $ARGS
@@ -369,14 +249,22 @@ jobs:
 
             # Si has añadido (o quitado) a alguien en watchlist.md desde la web
             # de GitHub mientras esta ejecución estaba en marcha, este clon no
-            # se ha enterado y el push --force de más abajo revertiría tu cambio
-            # en silencio. Lo mismo vale para Mapas.md, que lo escribe el
-            # workflow de las series: si los dos coinciden, este clon puede ser
-            # anterior a su commit y la compactación borraría la fila nueva.
-            # Se traen los dos ficheros del remoto antes de fotografiar el estado.
-            git fetch --quiet --depth 1 origin "$STATE_BRANCH" || true
-            git checkout --quiet FETCH_HEAD -- watchlist.md 2>/dev/null || true
-            git checkout --quiet FETCH_HEAD -- Mapas.md 2>/dev/null || true
+            # se ha enterado y el push de más abajo revertiría tu cambio en
+            # silencio. Lo mismo vale para Mapas.md, que lo escribe el workflow
+            # de las series. Se refrescan los dos ficheros del remoto antes de
+            # fotografiar el estado; si el fetch falla, se para: es mejor no
+            # guardar que pisar la rama con datos viejos.
+            REMOTO_EXISTE=false
+            if git ls-remote --heads origin "$STATE_BRANCH" | grep -q "refs/heads/$STATE_BRANCH$"; then
+              REMOTO_EXISTE=true
+              git fetch --quiet --depth 1 origin "$STATE_BRANCH"
+              if git cat-file -e "origin/$STATE_BRANCH:watchlist.md" 2>/dev/null; then
+                git show "origin/$STATE_BRANCH:watchlist.md" > watchlist.md
+              fi
+              if git cat-file -e "origin/$STATE_BRANCH:Mapas.md" 2>/dev/null; then
+                git show "origin/$STATE_BRANCH:Mapas.md" > Mapas.md
+              fi
+            fi
 
             git add -A
             if git diff --cached --quiet; then
@@ -396,14 +284,20 @@ jobs:
               git branch --quiet -M "$STATE_BRANCH"
               # La credencial (clave SSH o token) va en la configuración del
               # clon, así que aquí no hay que poner ningún secreto.
-              git push --quiet --force origin "HEAD:$STATE_BRANCH"
+              # --force-with-lease: si alguien empujó algo entre el fetch y
+              # este push, falla en vez de borrarlo.
+              if [ "$REMOTO_EXISTE" = "true" ]; then
+                git push --quiet --force-with-lease origin "HEAD:$STATE_BRANCH"
+              else
+                git push --quiet origin "HEAD:$STATE_BRANCH"
+              fi
               echo "Estado guardado y historial compactado (1 commit) en $STATE_REPO"
             else
               git commit --quiet -m "$MENSAJE"
               git push --quiet origin "HEAD:$STATE_BRANCH"
               echo "Estado guardado en $STATE_REPO (histórico acumulativo)"
             fi
-          else
+          elif [ "$MODO" = "local" ]; then
             # En el modo local sí es este repositorio, así que la identidad
             # se configura aquí.
             git config user.name  "$IDENTIDAD_NAME"
@@ -426,6 +320,11 @@ jobs:
             git rebase "origin/$BRANCH" >/dev/null 2>&1 || git rebase --abort >/dev/null 2>&1 || true
             git push --quiet origin "HEAD:$BRANCH"
             echo "Estado guardado en este repositorio."
+          else
+            # El paso de preparar el estado falló (credencial, red...): no hay
+            # estado que guardar y el aviso de fallo ya se encarga de decirlo.
+            echo "No se preparó el estado; no hay nada que guardar."
+            exit 0
           fi
 
       # ------------------------------------------------------------------
@@ -441,30 +340,9 @@ jobs:
       # ------------------------------------------------------------------
       - name: Avisar del fallo por Telegram
         if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            echo "No hay credenciales de Telegram: no puedo avisar del fallo."
-            exit 0
-          fi
-
-          TEXTO="⚠️ <b>El monitor de eVaca ha fallado</b>
-
-          Esta ejecución no ha terminado bien, así que puede que no hayas recibido los avisos que tocaban.
-
-          👉 <a href=\"${RUN_URL}\">Ver el detalle del error</a>
-
-          Si el problema es de credenciales, revisa los secretos STATE_REPO y STATE_DEPLOY_KEY (o STATE_REPO_TOKEN): sin ellos no se puede clonar el repositorio de estado, así que el monitor tampoco encuentra la lista de personas (watchlist.md) ni el estado."
-
-          curl -sS --max-time 20 --retry 2 --retry-delay 2 \
-            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -d "chat_id=${TELEGRAM_CHAT_ID}" \
-            -d "parse_mode=HTML" \
-            -d "disable_web_page_preview=true" \
-            --data-urlencode "text=${TEXTO}" \
-            >/dev/null \
-            && echo "Aviso de fallo enviado a Telegram." \
-            || echo "::warning::No he podido enviar el aviso de fallo a Telegram."
+        uses: ./.github/actions/avisar-fallo
+        with:
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
+          run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          detalle: "Si el problema es de credenciales, revisa los secretos STATE_REPO y STATE_DEPLOY_KEY (o STATE_REPO_TOKEN): sin ellos no se puede clonar el repositorio de estado, así que el monitor tampoco encuentra la lista de personas (watchlist.md) ni el estado."

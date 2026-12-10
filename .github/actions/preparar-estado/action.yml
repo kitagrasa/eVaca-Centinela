@@ -1,0 +1,185 @@
+name: Preparar el estado
+description: >
+  Clona el repositorio de estado (deploy key o token), deja las plantillas si
+  es la primera vez y devuelve el modo y la ruta del state.json. Con
+  `permitir_modo_local: "false"` falla si no hay repositorio de estado.
+
+inputs:
+  state_repo:
+    description: "usuario/repositorio del estado privado"
+    required: false
+    default: ""
+  deploy_key:
+    description: "clave privada SSH (deploy key con permiso de escritura)"
+    required: false
+    default: ""
+  repo_token:
+    description: "token fine-grained con Contents: read/write"
+    required: false
+    default: ""
+  state_branch:
+    description: "rama del repositorio de estado"
+    required: false
+    default: main
+  permitir_modo_local:
+    description: "si no hay repositorio de estado, seguir con state/ local"
+    required: false
+    default: "false"
+
+outputs:
+  modo:
+    description: "repo_privado o local"
+    value: ${{ steps.preparar.outputs.modo }}
+  state_path:
+    description: "ruta del state.json que debe usar el monitor"
+    value: ${{ steps.preparar.outputs.state_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Clonar el repositorio de estado
+      id: preparar
+      shell: bash
+      env:
+        STATE_REPO: ${{ inputs.state_repo }}
+        STATE_DEPLOY_KEY: ${{ inputs.deploy_key }}
+        STATE_REPO_TOKEN: ${{ inputs.repo_token }}
+        STATE_BRANCH: ${{ inputs.state_branch }}
+        PERMITIR_MODO_LOCAL: ${{ inputs.permitir_modo_local }}
+      run: |
+        set -e
+
+        # Trae el estado del repositorio remoto, quedandose SOLO con el
+        # ultimo commit (no hace falta el historico para nada).
+        #
+        # --depth 1 : baja unicamente el ultimo commit.
+        # --branch  : imprescindible. Sin esto, git solo trae la rama por
+        #             defecto del remoto, que puede no ser la del estado
+        #             (por ejemplo si el repositorio se creo con 'master' y
+        #             el estado vive en 'main'). En ese caso el clon sale
+        #             VACIO y el monitor creeria que es la primera vez en
+        #             cada ejecucion: repetiria avisos sin parar.
+        #
+        # OJO: si la credencial falla (token caducado o revocado, clave mal
+        # puesta, repositorio renombrado) NO se empieza de cero. Empezar de
+        # cero es creer que es la primera vez: mandaria la linea base a todo
+        # el mundo y, peor, guardaria el estado real en el repositorio del
+        # codigo, que es publico. Por eso primero se comprueba el acceso y, si
+        # no esta, el paso falla con un error claro.
+        clonar_estado() {
+          local url="$1"
+          rm -rf .state-repo
+
+          # 1) ¿La credencial sirve? `ls-remote` solo lee: no escribe nada.
+          if ! SALIDA_LS=$(git ls-remote --heads "$url" 2>&1); then
+            echo "::error::No puedo acceder a $STATE_REPO con la credencial configurada. Revisa: STATE_REPO (usuario/repositorio, sin https ni .git), que la credencial (STATE_DEPLOY_KEY o STATE_REPO_TOKEN) sea la correcta y siga vigente, y que la deploy key tenga 'Allow write access'. No se toca el estado a proposito: fallar aqui es mejor que empezar de cero y escribir el estado en el repositorio equivocado. El workflow 'Diagnostico de la credencial de estado' te dice cual de las dos cosas falla."
+            echo
+            echo "Lo que dice git (con la credencial tapada):"
+            echo "$SALIDA_LS" | sed -E 's#(x-access-token:|oauth2:)[^@]*#\1***#g' | head -5 | sed 's/^/  /'
+            echo
+            exit 1
+          fi
+
+          # 2) ¿Existe ya la rama del estado? Si no (repositorio recien
+          #    creado o vacio), es la primera vez: se empieza en local y el
+          #    primer push la creara.
+          if git ls-remote --heads "$url" | grep -q "refs/heads/$STATE_BRANCH$"; then
+            if ! git clone --quiet --depth 1 --branch "$STATE_BRANCH" "$url" .state-repo 2>/dev/null; then
+              echo "::error::La rama $STATE_BRANCH existe en $STATE_REPO pero no he podido clonarla. No se empieza de cero a proposito: revisa la credencial y la red, y vuelve a lanzar el workflow."
+              exit 1
+            fi
+            echo "Estado descargado (solo el ultimo commit)."
+          else
+            echo "El repositorio de estado no tiene todavia la rama $STATE_BRANCH: empiezo de cero (primera vez)."
+            mkdir -p .state-repo
+            git -C .state-repo init --quiet
+            git -C .state-repo remote add origin "$url"
+            git -C .state-repo checkout --quiet -B "$STATE_BRANCH"
+          fi
+        }
+
+        if [ -n "$STATE_REPO" ] && [ -n "$STATE_DEPLOY_KEY" ]; then
+          CREDENCIAL=deploy_key
+        elif [ -n "$STATE_REPO" ] && [ -n "$STATE_REPO_TOKEN" ]; then
+          CREDENCIAL=token
+        else
+          CREDENCIAL=ninguna
+        fi
+
+        if [ "$CREDENCIAL" = "deploy_key" ]; then
+          echo "Estado en $STATE_REPO, con clave SSH (deploy key)."
+
+          # Las claves públicas de GitHub se fijan aquí a propósito, en vez
+          # de usar 'ssh-keyscan'. Con ssh-keyscan la primera conexión se
+          # acepta sin comprobarla (TOFU), y ahí cabría un intermediario.
+          # Estas son las que publica GitHub en https://api.github.com/meta
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          cat > ~/.ssh/known_hosts <<'CLAVES_DE_GITHUB'
+        github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+        github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+        CLAVES_DE_GITHUB
+          chmod 600 ~/.ssh/known_hosts
+
+          # La clave privada se guarda con permisos restringidos: ssh se
+          # niega a usarla si es legible por otros.
+          printf '%s\n' "$STATE_DEPLOY_KEY" > ~/.ssh/state_key
+          chmod 600 ~/.ssh/state_key
+
+          # IMPORTANTE: git NO usa esta clave por su cuenta. Si no se le dice,
+          # busca las claves de siempre (~/.ssh/id_ed25519, id_rsa...) y el
+          # clon falla con 'Permission denied (publickey)' aunque la deploy
+          # key esté perfectamente puesta en GitHub.
+          #
+          # GIT_SSH_COMMAND vale para el clon; en el paso de guardar se
+          # configura core.sshCommand en el repositorio clonado.
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/state_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          clonar_estado "git@github.com:${STATE_REPO}.git"
+          unset GIT_SSH_COMMAND
+
+          # Se guarda en la configuración del repositorio (no en la URL, y
+          # sin el secreto dentro) para que el push de más abajo la use sola.
+          git -C .state-repo config core.sshCommand \
+            "ssh -i $HOME/.ssh/state_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          echo "modo=repo_privado" >> "$GITHUB_OUTPUT"
+
+        elif [ "$CREDENCIAL" = "token" ]; then
+          echo "Estado en $STATE_REPO, con token."
+          clonar_estado \
+            "https://x-access-token:${STATE_REPO_TOKEN}@github.com/${STATE_REPO}.git"
+          # La URL deja de llevar el token (no queda en ningún sitio que se
+          # pueda imprimir), pero el push y el fetch previo necesitan
+          # autenticarse: sin persist-credentials en el checkout no hay otra
+          # credencial. Se guarda como cabecera en la config de ESTE clon,
+          # que es efímero y no se commitea.
+          git -C .state-repo config http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STATE_REPO_TOKEN" | base64 -w0)"
+          git -C .state-repo remote set-url origin "https://github.com/${STATE_REPO}.git"
+          echo "modo=repo_privado" >> "$GITHUB_OUTPUT"
+
+        else
+          # Configuracion a medias (hay STATE_REPO o una credencial, pero no
+          # la pareja): NO se sigue en modo local. Seguir escribiria el
+          # estado real (a quien sigues y sus carteras) en el repositorio del
+          # codigo, que es publico. Mejor pararse y decirlo.
+          if [ -n "$STATE_REPO" ] || [ -n "$STATE_DEPLOY_KEY" ] || [ -n "$STATE_REPO_TOKEN" ]; then
+            echo "::error::Configuracion de estado a medias: STATE_REPO='${STATE_REPO:-vacio}', deploy key='$([ -n "$STATE_DEPLOY_KEY" ] && echo si || echo no)', token='$([ -n "$STATE_REPO_TOKEN" ] && echo si || echo no)'. Hacen falta STATE_REPO y UNA credencial (STATE_DEPLOY_KEY o STATE_REPO_TOKEN). No se sigue en modo local a proposito: guardaria el estado real en este repositorio, que es publico."
+            exit 1
+          fi
+          if [ "$PERMITIR_MODO_LOCAL" != "true" ]; then
+            echo "::error::Sin repositorio de estado configurado no se puede continuar: este flujo necesita la lista de personas (watchlist.md) del repositorio privado. Configura STATE_REPO y su credencial."
+            exit 1
+          fi
+          echo "Sin repositorio de estado configurado: el estado se guarda en este repositorio. Si este repositorio es publico, NO es seguro."
+          echo "modo=local" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ -d .state-repo ]; then
+          # Primera vez: el repositorio está vacío y hay que crear los ficheros.
+          [ -f .state-repo/state.json ]    || printf '{\n  "version": 3,\n  "instruments": {},\n  "users": {}\n}\n'    > .state-repo/state.json
+          [ -f .state-repo/cooldown.json ] || printf '{\n  "version": 1,\n  "sent": {}\n}\n' > .state-repo/cooldown.json
+
+          echo "state_path=.state-repo/state.json" >> "$GITHUB_OUTPUT"
+        else
+          echo "state_path=state/state.json" >> "$GITHUB_OUTPUT"
+        fi

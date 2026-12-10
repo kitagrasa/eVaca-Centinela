@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evaca_monitor.client import EvacaClient  # noqa: E402
-from evaca_monitor.models import Asset, Instrument, Position  # noqa: E402
+from evaca_monitor.models import Asset, EvacaUser, Instrument, Position  # noqa: E402
 from evaca_monitor.monitor import Monitor  # noqa: E402
 from evaca_monitor.state import State  # noqa: E402
 
@@ -141,8 +141,8 @@ class FakeSession:
 def test_en_los_largos_no_se_piden_posiciones(tmp_path):
     """Modo cartera: el total de un largo sale del `Invested` de la cartera.
 
-    Una sola petición para toda la cartera (más el canario y el histórico), en
-    vez de una por activo.
+    Una sola petición para toda la cartera (más el canario), en vez de una por
+    activo.
     """
     client = EvacaClient(delay=0.0, session=FakeSession())
     monitor = Monitor(client, State(path=tmp_path / "state.json"), notify=lambda _t: None)
@@ -294,11 +294,11 @@ def test_tras_migrar_el_estado_ya_compara_posiciones(tmp_path):
     state, _ = estado_antiguo(tmp_path, unidades_previas=1.0, unidades_ahora=0.4)
 
     escenario = {
-        "cartera": [{"InstrumentID": 1002, "Direction": "Buy", "Invested": 0.7}],
+        "cartera": [{"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.2}],
         "posiciones": {
             1002: [
                 {"PositionID": 701039100, "IsBuy": True, "Amount": 0.4},
-                {"PositionID": 701039999, "IsBuy": True, "Amount": 0.3},
+                {"PositionID": 701039999, "IsBuy": True, "Amount": 0.8},
             ]
         },
     }
@@ -384,7 +384,9 @@ def test_un_activo_que_desaparece_se_avisa_con_su_nombre(tmp_path):
     vendido = ACTIVOS_ARBITRO[-1]
     state.instruments.pop(vendido, None)  # simula el estado al que le faltaba
 
-    cartera, posiciones = _cartera_de({iid: 1.0 for iid in ACTIVOS_ARBITRO[:-1]})
+    cartera, posiciones = _cartera_de(
+        {iid: UNA[iid] for iid in ACTIVOS_ARBITRO[:-1]}
+    )
     session = FakeSession(cartera=cartera, posiciones=posiciones)
     client = EvacaClient(delay=0.0, session=session)
     reporte = Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])[0]
@@ -405,7 +407,9 @@ def test_si_el_nombre_del_que_desaparece_ya_esta_no_se_pide(tmp_path):
     avisos.clear()
 
     vendido = ACTIVOS_ARBITRO[-1]
-    cartera, posiciones = _cartera_de({iid: 1.0 for iid in ACTIVOS_ARBITRO[:-1]})
+    cartera, posiciones = _cartera_de(
+        {iid: UNA[iid] for iid in ACTIVOS_ARBITRO[:-1]}
+    )
     session = FakeSession(cartera=cartera, posiciones=posiciones)
     client = EvacaClient(delay=0.0, session=session)
     Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])
@@ -422,12 +426,13 @@ def _cartera_con(factor: float = 1.0, *, compra_nueva: bool = False):
     """Seis instrumentos con una posición cada uno, todas al mismo factor.
 
     En el modo cartera el total de un largo es su `Invested`, así que la compra
-    nueva también suma ahí (no en una posición suelta).
+    nueva también suma ahí (no en una posición suelta). La compra nueva suma un
+    punto entero para que pase el umbral de aviso (0,5 puntos).
     """
     cartera = []
     posiciones = {}
     for iid in (1002, 1003, 1004, 1005, 1006, 1007):
-        invertido = factor + (0.5 if compra_nueva and iid == 1002 else 0.0)
+        invertido = factor + (1.0 if compra_nueva and iid == 1002 else 0.0)
         cartera.append({"InstrumentID": iid, "Direction": "Buy", "Invested": invertido})
         posiciones[iid] = [{"PositionID": iid * 10, "IsBuy": True, "Amount": invertido}]
     return {"AggregatedPositions": cartera}, posiciones
@@ -502,9 +507,13 @@ def test_un_ajuste_con_una_compra_real_avisa_solo_la_compra(tmp_path):
 # que diga `unidades`, así se puede simular un recorte DESIGUAL (el que el
 # detector de ajustes no puede cazar) sin tocar el caso del ajuste uniforme.
 ACTIVOS_ARBITRO = (1002, 1003, 1004, 1005, 1006)
-UNA = {iid: 1.0 for iid in ACTIVOS_ARBITRO}
-# Del 0,1% al 0,9%: cada activo una cosa distinta, así que no hay ajuste.
-RECORTE_DESIGUAL = {1002: 0.999, 1003: 0.997, 1004: 0.995, 1005: 0.993, 1006: 0.991}
+# Un activo pesa más de la mitad de la cartera: solo así una bajada puede llegar
+# al umbral de aviso (0,5 puntos) y seguir siendo "pequeña" (<1% del activo)
+# para el árbitro del histórico.
+UNA = {1002: 60.0, 1003: 10.0, 1004: 10.0, 1005: 10.0, 1006: 10.0}
+# Del 0,1% al 0,9%: cada activo una cosa distinta, así que no hay ajuste. Solo
+# 1002 mueve 0,54 puntos; el resto se queda por debajo del umbral.
+RECORTE_DESIGUAL = {1002: 59.46, 1003: 9.99, 1004: 9.97, 1005: 9.95, 1006: 9.93}
 
 
 def _cartera_de(unidades):
@@ -539,8 +548,9 @@ def test_un_recorte_desigual_lo_resuelve_el_historico(tmp_path):
     """Lo que el detector de ajustes no puede cazar lo caza el histórico.
 
     Cinco recortes de tamaños distintos (0,1% ... 0,9%): la heurística no puede
-    llamarlo ajuste, pero el histórico dice que no ha cerrado nada, así que no
-    son ventas.
+    llamarlo ajuste. Los cuatro pequeños ni llegan al umbral de 0,5 puntos; el
+    de 1002 (0,54 puntos y 0,9% de su posición) sí llega, y el histórico dice
+    que no ha cerrado nada, así que no es una venta.
     """
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
@@ -557,7 +567,8 @@ def test_un_recorte_desigual_lo_resuelve_el_historico(tmp_path):
 
 
 def test_si_el_historico_no_contesta_se_decide_como_antes(tmp_path):
-    """El histórico no puede tumbar una pasada: se avisa como hasta ahora."""
+    """El histórico no puede tumbar una pasada: la bajada que llega al umbral
+    se avisa, y el resto se queda por debajo del umbral."""
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
     _pasada_arbitro(state, avisos, UNA)
@@ -567,7 +578,7 @@ def test_si_el_historico_no_contesta_se_decide_como_antes(tmp_path):
 
     assert session.historico_llamadas == 1
     assert reporte.closes is None
-    assert len(reporte.changes) == 5
+    assert len(reporte.changes) == 1, "solo 1002 mueve más de 0,5 puntos"
     assert len(avisos) == 1
     assert "VENTA PARCIAL" in avisos[0]
 
@@ -598,29 +609,77 @@ def test_un_cierre_en_el_historico_respalda_la_bajada(tmp_path):
         state,
         avisos,
         RECORTE_DESIGUAL,
-        cierres=[{"InstrumentID": 1004, "TotalNumberOfPositions": 1}],
+        cierres=[{"InstrumentID": 1002, "TotalNumberOfPositions": 1}],
     )
 
-    assert reporte.closes == {1004: 1}
-    assert [c.instrument_id for c in reporte.changes] == [1004]
+    assert reporte.closes == {1002: 1}
+    assert [c.instrument_id for c in reporte.changes] == [1002]
     assert len(avisos) == 1
 
 
-def test_una_pasada_de_compras_no_descarta_nada(tmp_path):
-    """El histórico se pide siempre, pero en una compra no toca nada."""
+def test_una_pasada_de_compras_no_pide_el_historico(tmp_path):
+    """Si no hay ninguna bajada pequeña, el histórico no hace falta.
+
+    Ahorra una petición por persona y pasada: solo se pide cuando hay una
+    bajada que el árbitro podría descartar.
+    """
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
     _pasada_arbitro(state, avisos, UNA)
     avisos.clear()
 
     reporte, session = _pasada_arbitro(
-        state, avisos, {**UNA, 1002: 1.5}, cierres=[]
+        state, avisos, {**UNA, 1002: 60.5}, cierres=[]
     )
 
-    assert session.historico_llamadas == 1
-    assert reporte.closes == {}
+    assert session.historico_llamadas == 0
+    assert reporte.closes is None
     assert len(reporte.changes) == 1
     assert "COMPRA PARCIAL" in avisos[0]
+
+
+def test_el_cid_guardado_evita_resolver_otra_vez(tmp_path):
+    """El CID no cambia entre pasadas: no se vuelve a pedir logininfo."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    _pasada_arbitro(state, avisos, UNA)  # línea base: resuelve y guarda el CID
+
+    cartera, posiciones = _cartera_arbitro(UNA)
+    session = FakeSession(cartera=cartera, posiciones=posiciones)
+    client = EvacaClient(delay=0.0, session=session)
+    Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])
+    client.close()
+
+    assert not any("logininfo" in url for url in session.llamadas)
+    assert any("public/portfolios" in url for url in session.llamadas)
+
+
+class _SessionQueYaNoConoceElCid(FakeSession):
+    """La primera cartera con el CID guardado da 404; el resuelto funciona."""
+
+    def get(self, url, params=None, timeout=None, headers=None):
+        if "public/portfolios" in url and (params or {}).get("cid") != 2222222:
+            self.llamadas.append(url)
+            return FakeResponse({"error": "no existe"}, status=404)
+        return super().get(url, params, timeout, headers)
+
+
+def test_si_el_cid_guardado_no_vale_se_resuelve_y_se_reintenta(tmp_path):
+    state = State(path=tmp_path / "state.json")
+    anterior = state.upsert_user(
+        EvacaUser(username="UsuarioEjemplo", gcid=1111111, real_cid=9999999)
+    )
+    anterior.baseline_sent = True
+    anterior.assets = {}
+    session = _SessionQueYaNoConoceElCid()
+    client = EvacaClient(delay=0.0, session=session)
+    avisos: list[str] = []
+
+    Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])
+    client.close()
+
+    assert any("logininfo" in url for url in session.llamadas)
+    assert state.user("UsuarioEjemplo").user.real_cid == 2222222
 
 
 # ---------------------------------------------------------------------- #
@@ -719,9 +778,9 @@ def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
 
     El reajuste movió todas las posiciones, pero solo las que estaban pegadas a
     un escalón de 0,01 (TLT 16,78% y ETOR 4,64%) cambiaban de decimal. Antes
-    salían como COMPRA PARCIAL porque el filtro de cambios invisibles corría
+    salían como COMPRA PARCIAL porque el filtro de cambios diminutos corría
     antes que el detector de ajustes y le quitaba la prueba. Ahora se detecta el
-    ajuste y solo se avisa la compra de verdad.
+    ajuste y solo se avisa la compra de verdad (que pasa el umbral).
     """
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
@@ -731,7 +790,7 @@ def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
 
     factor = 1.0000655
     despues = {iid: unidades * factor for iid, unidades in antes.items()}
-    despues[1004] = 0.56  # compra real (casi el doble)
+    despues[1004] = 1.0  # compra real (más que triplica la posición)
     reporte, _ = _pasada_con(state, avisos, despues, cierres=[])
 
     assert reporte.adjustment is not None
@@ -743,7 +802,7 @@ def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
 
 
 def test_una_bajada_de_milesimas_no_se_avisa_ni_con_cierres(tmp_path):
-    """0,02% de bajada es ruido aunque el histórico diga que hubo un cierre."""
+    """0,02 puntos de bajada es ruido aunque el histórico diga que hubo un cierre."""
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
     _pasada_arbitro(state, avisos, UNA)  # línea base
@@ -752,7 +811,7 @@ def test_una_bajada_de_milesimas_no_se_avisa_ni_con_cierres(tmp_path):
     reporte, _ = _pasada_arbitro(
         state,
         avisos,
-        {**UNA, 1002: 0.9998},
+        {**UNA, 1002: 59.98},
         cierres=[{"InstrumentID": 1002, "TotalNumberOfPositions": 1}],
     )
 
@@ -788,7 +847,7 @@ def test_un_estado_sin_marca_de_agua_no_se_calla_nada(tmp_path):
     reporte, session = _pasada_arbitro(state, avisos, RECORTE_DESIGUAL)
 
     assert session.historico_llamadas == 0
-    assert len(reporte.changes) == 5
+    assert len(reporte.changes) == 1
     assert len(avisos) == 1
     # Y se aprovecha para dejar puesta la marca de agua.
     assert state.user("usuarioejemplo").history_since is not None
@@ -869,6 +928,26 @@ def test_el_canario_rota_entre_los_largos():
     vistos = {_activo_canario(activos, turno).instrument_id for turno in (0, 1)}
     assert vistos == {1002, 1003}
     assert _activo_canario({"6:Sell": corto}, 0) is None
+
+def test_el_canario_se_hace_una_vez_por_pasada(tmp_path):
+    """El contrato es global: con varias personas basta una comprobación."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    cartera, posiciones = _cartera_de(UNA)
+    session = FakeSession(cartera=cartera, posiciones=posiciones)
+    client = EvacaClient(delay=0.0, session=session)
+    Monitor(client, state, notify=avisos.append).run(
+        ["UsuarioEjemplo", "OtroUsuario"]
+    )
+    client.close()
+
+    canarios = [
+        instrumento
+        for instrumento, sin_cache in session.llamadas_posiciones
+        if instrumento == 1002 and not sin_cache
+    ]
+    assert canarios == [1002], "el canario se pidió más de una vez en la pasada"
+
 
 def test_el_canario_va_mirando_todos_los_activos(tmp_path):
     """Pasada a pasada, el canario recorre todos los largos, uno por pasada.

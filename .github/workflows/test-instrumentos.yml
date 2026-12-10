@@ -1,7 +1,7 @@
 name: Test instrumentos eVaca
 
 # Comprueba el catálogo de instrumentos (activos) de eVaca.
-#   * bulk:   todos los instrumentos de golpe (~10 MB, se cachea)
+#   * bulk:   todos los instrumentos de golpe (~10 MB)
 #   * single: metadatos de un solo instrumento (lo que usa el monitor)
 on:
   workflow_dispatch:
@@ -11,14 +11,29 @@ on:
         required: true
         default: "1002,1004,5712,1832"
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     # La dirección del sitio no está en el repositorio: llega por el secreto.
     env:
       EVACA_DESTINO_BASE: ${{ secrets.DESTINO_BASE }}
     steps:
+      - name: Descargar el código
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Preparar Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
       - name: Consultar instrumentos
         env:
           IDS: ${{ inputs.ids }}

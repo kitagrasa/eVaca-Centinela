@@ -17,13 +17,14 @@ from .client import (
 )
 from .cooldown import CooldownStore, error_key
 from .diff import (
+    CAMBIO_MINIMO_POR_DEFECTO,
     diff_snapshots,
-    es_cambio_invisible,
+    es_cambio_pequeno,
     netear,
-    quitar_cambios_invisibles,
+    quitar_cambios_pequenos,
     split_adjustment,
 )
-from .historial import arbitrar
+from .historial import arbitrar, es_pequena
 from .models import Adjustment, Asset, Change, EvacaUser, Instrument, Position, Snapshot
 from .render import (
     format_weight,
@@ -31,7 +32,7 @@ from .render import (
     render_problem,
     render_user_changes,
 )
-from .state import RuntimeState, State
+from .state import State, UserState
 
 log = logging.getLogger(__name__)
 
@@ -93,24 +94,28 @@ class Monitor:
         client: EvacaClient,
         state: State,
         *,
-        runtime: Optional[RuntimeState] = None,
         cooldown: Optional[CooldownStore] = None,
         notify: Optional[Callable[[str], None]] = None,
         notify_errors: bool = True,
         error_cooldown_minutes: int = 180,
         quiet_baseline: bool = False,
+        min_change_pct: float = CAMBIO_MINIMO_POR_DEFECTO,
     ) -> None:
         self.client = client
         self.state = state
-        self.runtime = runtime or RuntimeState(state.path.with_suffix(".runtime.json"))
         self.cooldown = cooldown
         self.notify = notify or (lambda _text: None)
         self.notify_errors = notify_errors
         self.error_cooldown_minutes = error_cooldown_minutes
         self.quiet_baseline = quiet_baseline
+        # Diferencia mínima de peso (puntos de cartera) para avisar.
+        self.min_change_pct = min_change_pct
         # Si el histórico falla de forma rara (bloqueo), no se le insiste en la
         # misma pasada: un reintento por usuario solo empeoraría el bloqueo.
         self._historico_descartado = False
+        # El canario comprueba un contrato global de eVaca: basta una vez por
+        # pasada, no una por persona.
+        self._canario_hecho = False
 
     # ------------------------------------------------------------------ #
     # Errores
@@ -145,6 +150,7 @@ class Monitor:
     def run(self, usernames: Sequence[str], *, prune: bool = True) -> list[UserReport]:
         reports: list[UserReport] = []
         self._historico_descartado = False
+        self._canario_hecho = False
         for username in usernames:
             try:
                 report = self._process_user(username)
@@ -176,7 +182,12 @@ class Monitor:
         sobrantes = self.state.prune_users(usernames)
         if not sobrantes:
             return
-        log.info("Dejo de seguir a: %s (borrado del estado)", ", ".join(sobrantes))
+        # Sin nombres: el log de Actions del repositorio público lo lee
+        # cualquiera, y el nombre de quien se deja de seguir ya no está en el
+        # watchlist actual, así que el enmascarado del workflow no lo cubre.
+        log.info(
+            "Dejo de seguir a %d usuario(s) (borrado del estado)", len(sobrantes)
+        )
         if self.cooldown is not None:
             for slug in sobrantes:
                 self.cooldown.forget(error_key(slug))
@@ -185,16 +196,28 @@ class Monitor:
     # ------------------------------------------------------------------ #
     def _process_user(self, username: str) -> UserReport:
         started = self.client.request_count
-        user = self._resolve(username)
-        log.info("%s -> CID %s", user.username, user.real_cid)
+        # El CID ya está en el estado: no hace falta volver a resolver el
+        # nombre en cada pasada. Si el guardado ya no vale (cuenta recreada o
+        # borrada), se resuelve y se reintenta una vez.
+        previous_state = self.state.user(username)
+        user = self._usuario_guardado(username, previous_state)
+        if user is None:
+            user = self._resolve(username)
+        else:
+            log.info("%s -> CID %s (guardado)", user.username, user.real_cid)
 
         # Instante de la foto. Es la marca de agua del histórico: la próxima
         # pasada preguntará por los cierres posteriores a este momento, así que
         # la ventana del histórico y la del diff son la misma.
         foto = _ahora_utc()
-        snapshot = self.fetch_snapshot(user)
-
-        previous_state = self.state.user(user.slug)
+        try:
+            snapshot = self.fetch_snapshot(user)
+        except UserNotFound:
+            # El CID guardado apunta a una cuenta que ya no existe: se vuelve
+            # a resolver el nombre, una sola vez.
+            user = self._resolve(username)
+            log.info("%s -> CID %s (resuelto de nuevo)", user.username, user.real_cid)
+            snapshot = self.fetch_snapshot(user)
         is_baseline = previous_state is None or not previous_state.baseline_sent
         # Estado antiguo (sin posiciones): no se puede comparar con precisión,
         # así que esta pasada solo sirve para volver a tomar la foto. Comparar
@@ -218,49 +241,56 @@ class Monitor:
             # parcial de 1. En los largos el diff ya da un solo cambio por
             # activo (compara totales); en los cortos junta las posiciones.
             changes = netear(diff_snapshots(previous, snapshot))
-            # El ajuste proporcional se busca ANTES de descartar los cambios de
-            # redondeo: esas milésimas son justo la prueba de que el movimiento
-            # es un ajuste de toda la cartera. Si se quitan primero, el detector
-            # solo ve los que quedan, pierde el factor común y el resto sale
-            # como operaciones (07/12/2026: TLT 16,78% y ETOR 4,64%
+            # El ajuste proporcional se busca ANTES de descartar los cambios que
+            # no llegan al umbral: esas milésimas son justo la prueba de que el
+            # movimiento es un ajuste de toda la cartera. Si se quitan primero,
+            # el detector solo ve los que quedan, pierde el factor común y el
+            # resto sale como operaciones (07/12/2026: TLT 16,78% y ETOR 4,64%
             # anunciados como COMPRA PARCIAL tras un reajuste del 0,0066%).
             changes, adjustment = split_adjustment(
                 changes,
                 total_positions=len(previous.assets),
                 total_assets=len(previous.instrument_ids),
             )
-            # Ya sin el ajuste, fuera los cambios que no se pueden enseñar ni
-            # copiar: las compras que no mueven el decimal del peso y todo
-            # movimiento por debajo de `diff.CAMBIO_MINIMO_RELATIVO` (0,05%),
+            # Ya sin el ajuste, fuera los cambios que no llegan al umbral de
+            # aviso (`alerts.min_change_pct`, 0,5 puntos de peso por defecto),
             # sea subida o bajada. Se guarda igualmente la foto nueva, así que
             # no se repiten en la pasada siguiente.
-            invisibles = [change for change in changes if es_cambio_invisible(change)]
-            if invisibles:
-                changes = quitar_cambios_invisibles(changes)
+            pequenos = [
+                change
+                for change in changes
+                if es_cambio_pequeno(change, umbral=self.min_change_pct)
+            ]
+            if pequenos:
+                changes = quitar_cambios_pequenos(
+                    changes, umbral=self.min_change_pct
+                )
                 log.info(
-                    "%s: %d cambio(s) de redondeo descartado(s): %s",
+                    "%s: %d cambio(s) por debajo de %.2f puntos descartado(s): %s",
                     user.username,
-                    len(invisibles),
+                    len(pequenos),
+                    self.min_change_pct,
                     ", ".join(
                         f"{c.instrument_id} {format_weight(c.weight_before)}"
                         f" -> {format_weight(c.weight_after)}"
-                        for c in invisibles
+                        for c in pequenos
                     ),
                 )
-            # El histórico se pide en toda pasada en la que se pueda: es el
-            # árbitro de las bajadas pequeñas (recortes de eVaca que no son
-            # ventas). Una sola petición cubre toda la cartera.
-            closes = self._historico(user, previous_state.history_since)
-            if closes is not None:
-                antes_del_arbitro = len(changes)
-                changes = arbitrar(changes, closes)
-                if len(changes) != antes_del_arbitro:
-                    log.info(
-                        "%s: %d bajada(s) pequeña(s) descartadas: el histórico no "
-                        "tiene ningún cierre que las respalde",
-                        user.username,
-                        antes_del_arbitro - len(changes),
-                    )
+            # El histórico solo hace falta para arbitrar una bajada pequeña
+            # (<1% del activo): es lo único que puede descartar. Sin candidatas
+            # no se pide, y la mayoría de las pasadas no tienen ninguna.
+            if any(es_pequena(change) for change in changes):
+                closes = self._historico(user, previous_state.history_since)
+                if closes is not None:
+                    antes_del_arbitro = len(changes)
+                    changes = arbitrar(changes, closes)
+                    if len(changes) != antes_del_arbitro:
+                        log.info(
+                            "%s: %d bajada(s) pequeña(s) descartadas: el histórico no "
+                            "tiene ningún cierre que las respalde",
+                            user.username,
+                            antes_del_arbitro - len(changes),
+                        )
 
         # El estado guarda SOLO la foto actual: se asigna, no se acumula. Lo
         # que ya no está en la cartera desaparece del fichero.
@@ -384,6 +414,27 @@ class Monitor:
         return cierres
 
     # ------------------------------------------------------------------ #
+    def _usuario_guardado(
+        self, username: str, previous_state: Optional[UserState]
+    ) -> Optional[EvacaUser]:
+        """Devuelve el usuario con los CID guardados, si se puede reutilizar.
+
+        Ahorra una petición por persona y pasada. El nombre visible sigue
+        siendo el de la watchlist; solo se reutilizan los identificadores. Si
+        el estado no los tiene (primera vez o versión antigua), se resuelve.
+        """
+        if previous_state is None:
+            return None
+        datos = previous_state.user
+        if not datos.real_cid:
+            return None
+        return EvacaUser(
+            username=username.strip(),
+            gcid=datos.gcid,
+            real_cid=datos.real_cid,
+            demo_cid=datos.demo_cid,
+        )
+
     def _resolve(self, username: str) -> EvacaUser:
         data = self.client.resolve_username(username)
         # El nombre de referencia es el de la watchlist: no se sustituye por el
@@ -459,11 +510,14 @@ class Monitor:
 
             self._ensure_instrument(instrument_id)
 
-        anterior = self.state.user(user.slug)
-        self._canario(cid, assets, anterior.canario if anterior is not None else 0)
+        if not self._canario_hecho:
+            anterior = self.state.user(user.slug)
+            self._canario_hecho = self._canario(
+                cid, assets, anterior.canario if anterior is not None else 0
+            )
         return Snapshot(user=user, assets=assets)
 
-    def _canario(self, cid: int, assets: dict[str, Asset], turno: int) -> None:
+    def _canario(self, cid: int, assets: dict[str, Asset], turno: int) -> bool:
         """Comprueba, en UN largo, que `Invested` sigue siendo las unidades.
 
         La detección se apoya en que el `Invested` de la cartera es la suma de
@@ -473,12 +527,13 @@ class Monitor:
         saldrían mal. En cada pasada se pide un activo distinto y se comprueba;
         si no cuadra, queda un aviso bien visible en el log.
 
-        Coste: 1 petición por persona y pasada. El activo elegido rota con la
-        hora (sin guardar nada en el estado).
+        Devuelve True si ha llegado a comprobar algo. El contrato es global, así
+        que basta con una comprobación por pasada (no una por persona); el
+        activo elegido rota con el turno guardado en el estado.
         """
         elegido = _activo_canario(assets, turno)
         if elegido is None:
-            return
+            return False
         posiciones = self._positions_of(cid, elegido.instrument_id, elegido.direction)
         if _cuadra(elegido.units, posiciones):
             log.info(
@@ -486,7 +541,7 @@ class Monitor:
                 elegido.instrument_id,
                 elegido.units,
             )
-            return
+            return True
 
         # Antes de dar la alarma, una lectura sin caché: puede ser una copia
         # vieja del CDN y no que eVaca haya cambiado nada.
@@ -498,7 +553,7 @@ class Monitor:
                 "Canario: el activo %s cuadra en la segunda lectura",
                 elegido.instrument_id,
             )
-            return
+            return True
 
         log.warning(
             "Canario: el activo %s NO cuadra (cartera %.6f, posiciones %.6f). "
@@ -508,6 +563,7 @@ class Monitor:
             elegido.units,
             sum(p.units for p in posiciones.values()),
         )
+        return True
 
     def _positions_of(
         self,

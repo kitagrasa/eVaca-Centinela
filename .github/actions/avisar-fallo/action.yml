@@ -1,0 +1,58 @@
+name: Avisar de un fallo
+description: >
+  Manda un aviso a Telegram cuando el workflow falla. Si faltan las
+  credenciales, deja un aviso en el log y no tumba el job.
+
+inputs:
+  token:
+    description: "token del bot de Telegram"
+    required: true
+  chat_id:
+    description: "chat al que avisar"
+    required: true
+  run_url:
+    description: "enlace a la ejecución fallida"
+    required: true
+  titulo:
+    description: "primera línea del mensaje"
+    required: false
+    default: "⚠️ <b>El monitor de eVaca ha fallado</b>"
+  detalle:
+    description: "texto adicional (qué revisar)"
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Enviar el aviso
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        CHAT_ID: ${{ inputs.chat_id }}
+        RUN_URL: ${{ inputs.run_url }}
+        TITULO: ${{ inputs.titulo }}
+        DETALLE: ${{ inputs.detalle }}
+      run: |
+        if [ -z "$TOKEN" ] || [ -z "$CHAT_ID" ]; then
+          echo "No hay credenciales de Telegram: no puedo avisar del fallo."
+          exit 0
+        fi
+
+        TEXTO="${TITULO}
+
+        Esta ejecución no ha terminado bien, así que puede que no hayas recibido los avisos que tocaban.
+
+        👉 <a href=\"${RUN_URL}\">Ver el detalle del error</a>
+
+        ${DETALLE}"
+
+        curl -sS --max-time 20 --retry 2 --retry-delay 2 \
+          -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+          -d "chat_id=${CHAT_ID}" \
+          -d "parse_mode=HTML" \
+          -d "disable_web_page_preview=true" \
+          --data-urlencode "text=${TEXTO}" \
+          >/dev/null \
+          && echo "Aviso de fallo enviado a Telegram." \
+          || echo "::warning::No he podido enviar el aviso de fallo a Telegram."

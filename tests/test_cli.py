@@ -18,9 +18,10 @@ from evaca_monitor.cli import _apply_defaults, build_parser, main  # noqa: E402
 from evaca_monitor.config import load_config  # noqa: E402
 from evaca_monitor.monitor import Monitor  # noqa: E402
 from evaca_monitor.state import State  # noqa: E402
-from evaca_monitor.models import EvacaUser  # noqa: E402
+from evaca_monitor.models import Asset, EvacaUser  # noqa: E402
 from evaca_monitor.client import EvacaClient  # noqa: E402
 from evaca_monitor.serie import serie_id  # noqa: E402
+from evaca_monitor.telegram import TelegramError  # noqa: E402
 
 
 def parse(argv):
@@ -139,6 +140,22 @@ def test_ajustes_tecnicos_del_yaml(tmp_path):
     assert config.http.max_retries == 7
     assert config.alerts.notify_on_baseline is False
     assert config.alerts.error_cooldown_minutes == 180
+    assert config.alerts.min_change_pct == 0.5
+
+
+def test_el_umbral_de_aviso_se_lee_del_yaml(tmp_path):
+    yml, _ = escribir(tmp_path, "uno_ejemplo\n", "alerts:\n  min_change_pct: 1.5\n")
+    assert load_config(yml).alerts.min_change_pct == 1.5
+
+
+def test_el_umbral_de_aviso_no_puede_ser_negativo(tmp_path):
+    yml, _ = escribir(tmp_path, "uno_ejemplo\n", "alerts:\n  min_change_pct: -1\n")
+    try:
+        load_config(yml)
+    except ValueError as exc:
+        assert "min_change_pct" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("debería rechazar un umbral negativo")
 
 
 def test_fichero_de_usuarios_explicito(tmp_path):
@@ -249,13 +266,108 @@ def test_la_poda_solo_usa_la_lista_completa(tmp_path):
 
 
 # ---------------------------------------------------------------------- #
+# Estado y fallos de Telegram
+# ---------------------------------------------------------------------- #
+class _ClienteFalso:
+    """Cliente mínimo: cartera con un activo que sube de 10 a 20."""
+
+    def __init__(self) -> None:
+        self.request_count = 0
+
+    def resolve_username(self, _username):
+        return {"gcid": 1, "realCid": 2}
+
+    def get_portfolio(self, _cid):
+        return {
+            "AggregatedPositions": [
+                {"InstrumentID": 100, "Direction": "Buy", "Invested": 20.0}
+            ]
+        }
+
+    def get_positions(self, _cid, _instrument_id, *, sin_cache=False):
+        return {"PublicPositions": []}
+
+    def get_history_closes(self, _cid, _since):
+        return {}
+
+    def get_instrument(self, instrument_id):
+        return {
+            "InstrumentID": instrument_id,
+            "InstrumentDisplayName": "Activo de prueba",
+            "SymbolFull": "ACT",
+        }
+
+    def close(self):
+        return None
+
+
+def test_si_telegram_falla_se_guarda_lo_ya_procesado(tmp_path, monkeypatch):
+    """Un error de envío no puede perder la foto nueva.
+
+    Antes el estado se guardaba después del `finally`: si Telegram fallaba a
+    mitad, no se guardaba nada y la pasada siguiente repetía los avisos.
+    """
+    yml = tmp_path / "watchlist.yml"
+    yml.write_text("users: []\n", encoding="utf-8")
+    md = tmp_path / "watchlist.md"
+    md.write_text("uno_ejemplo\n", encoding="utf-8")
+    ruta_estado = tmp_path / "state.json"
+
+    state = State(path=ruta_estado)
+    user_state = state.upsert_user(
+        EvacaUser(username="uno_ejemplo", gcid=1, real_cid=2)
+    )
+    user_state.baseline_sent = True
+    user_state.assets = {
+        "100:Buy": Asset(
+            instrument_id=100, direction="Buy", invested_pct=10.0, total=10.0
+        )
+    }
+    user_state.history_since = "2026-10-01T00:00:00Z"
+    state.save()
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token-de-prueba")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "chat-de-prueba")
+    monkeypatch.setattr(
+        "evaca_monitor.cli.build_client", lambda _config: _ClienteFalso()
+    )
+
+    def sender_que_falla(_args, _notifier):
+        def send(_texto):
+            raise TelegramError("Telegram no contesta")
+
+        return send
+
+    monkeypatch.setattr("evaca_monitor.cli._make_sender", sender_que_falla)
+
+    codigo = main(
+        [
+            "check",
+            "--force",
+            "--config",
+            str(yml),
+            "--users-file",
+            str(md),
+            "--state",
+            str(ruta_estado),
+        ]
+    )
+
+    assert codigo == 1
+    guardado = State.load(ruta_estado).user("uno_ejemplo")
+    assert guardado is not None
+    assert guardado.assets["100:Buy"].units == 20.0
+    assert guardado.history_since != "2026-10-01T00:00:00Z"
+
+
+# ---------------------------------------------------------------------- #
 # El subcomando series
 # ---------------------------------------------------------------------- #
 def _entorno_series(tmp_path, monkeypatch, *, texto="uno_ejemplo\n"):
     """Ajustes y lista de prueba; la carpeta de datos va a tmp."""
     yml = tmp_path / "watchlist.yml"
     yml.write_text(
-        "users: []\nseries:\n  pause_seconds: 0.0\n  cache_minutes: 60\n",
+        "users: []\nseries:\n  pause_seconds: 0.0\n",
         encoding="utf-8",
     )
     md = tmp_path / "watchlist.md"

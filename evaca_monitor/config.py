@@ -68,9 +68,6 @@ class SeriesConfig:
 
     # Segundos de espera entre peticiones reales (no entre copias de caché).
     pause_seconds: float = 3.0
-    # Legado: ya no se usa. La rentabilidad mensual se lee los días de
-    # `stats_days` y el chart se pide en cada pasada diaria.
-    cache_minutes: int = 60
     # Desviación (pp) a partir de la cual se avisa por Telegram. También es la
     # que decide si el día 12 se vuelve a avisar si cambia la rentabilidad.
     alert_pp: float = 0.2
@@ -92,6 +89,9 @@ class AlertsConfig:
     # Avisar por Telegram si eVaca bloquea o falla (con periodo de enfriamiento).
     notify_on_error: bool = True
     error_cooldown_minutes: int = 180
+    # Diferencia mínima de peso (puntos de cartera) para avisar de una compra o
+    # venta: con 0,5, un activo tiene que pasar de 5,00% a 5,50% o más.
+    min_change_pct: float = 0.5
 
 
 @dataclass
@@ -167,8 +167,8 @@ def load_config(
         users_source = None
         users_origin = "la variable EVACA_USERS (secreto de GitHub)"
         log.info(
-            "Uso la lista de la variable EVACA_USERS (%s); ignoro %s",
-            describe(users),
+            "Uso la lista de la variable EVACA_USERS (%d usuario(s)); ignoro %s",
+            len(users),
             md_path.name,
         )
     elif md_path.exists():
@@ -178,9 +178,9 @@ def load_config(
         yml_users = _users_from_yml(raw)
         if yml_users and yml_users != users:
             log.info(
-                "%s tiene la lista buena (%s); ignoro los 'users' de %s",
+                "%s tiene la lista buena (%d usuario(s)); ignoro los 'users' de %s",
                 md_path.name,
-                describe(users),
+                len(users),
                 config_path.name,
             )
     else:
@@ -208,6 +208,14 @@ def load_config(
         days=parse_days(schedule_raw.get("days", list(DEFAULT_DAYS))),
     )
 
+    # Umbral de aviso: puntos de peso de la cartera. Un valor negativo dejaría
+    # el filtro al revés (avisaría de todo), así que se rechaza al cargar.
+    min_change_pct = float(alerts_raw.get("min_change_pct", 0.5))
+    if min_change_pct < 0:
+        raise ValueError(
+            f"alerts.min_change_pct no puede ser negativo: {min_change_pct}"
+        )
+
     return Config(
         users=users,
         http=HttpConfig(
@@ -220,10 +228,10 @@ def load_config(
             notify_on_baseline=bool(alerts_raw.get("notify_on_baseline", True)),
             notify_on_error=bool(alerts_raw.get("notify_on_error", True)),
             error_cooldown_minutes=int(alerts_raw.get("error_cooldown_minutes", 180)),
+            min_change_pct=min_change_pct,
         ),
         series=SeriesConfig(
             pause_seconds=float(series_raw.get("pause_seconds", 3.0)),
-            cache_minutes=int(series_raw.get("cache_minutes", 60)),
             alert_pp=float(series_raw.get("alert_pp", 0.2)),
             cap_pp=float(series_raw.get("cap_pp", 0.5)),
             stats_days=_parse_stats_days(series_raw.get("stats_days")),

@@ -18,13 +18,10 @@ from . import destino
 # (evita diferencias de 1e-15 al sumar muchas posiciones en distinto orden).
 UNITS_DECIMALS = 8
 
-# Cuántos decimales se enseñan del peso en el mensaje. Es también la precisión
-# a la que se decide si un cambio "se ve": una compra que no mueve este decimal
-# no se puede contar (el mensaje diría el mismo porcentaje dos veces) y no hay
-# nada que copiar. Además de esta regla, `diff.CAMBIO_MINIMO_RELATIVO` (0,05%)
-# descarta todo movimiento diminuto, sea subida o bajada, aunque mueva el
-# decimal. Ver `diff.quitar_cambios_invisibles` (se aplica después del detector
-# de ajustes).
+# Cuántos decimales se enseñan del peso en el mensaje. Ya no decide por sí solo
+# si un cambio se avisa: lo corta `diff.CAMBIO_MINIMO_POR_DEFECTO` (0,5 puntos
+# de peso de la cartera, configurable en watchlist.yml). Ver
+# `diff.quitar_cambios_pequenos` (se aplica después del detector de ajustes).
 PESO_DECIMALES = 2
 
 
@@ -254,12 +251,6 @@ class Snapshot:
     @property
     def instrument_ids(self) -> set[int]:
         return {a.instrument_id for a in self.assets.values()}
-
-    def weight_of(self, instrument_id: int) -> Optional[float]:
-        for asset in self.assets.values():
-            if asset.instrument_id == instrument_id:
-                return asset.invested_pct
-        return None
 
 
 @dataclass(frozen=True)

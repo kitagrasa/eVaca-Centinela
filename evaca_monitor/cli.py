@@ -202,17 +202,18 @@ def cmd_check(args: argparse.Namespace) -> int:
     monitor = Monitor(
         client,
         state,
-        runtime=runtime,
         cooldown=cooldown,
         notify=_make_sender(args, notifier),
         notify_errors=config.alerts.notify_on_error and not args.dry_run,
         error_cooldown_minutes=config.alerts.error_cooldown_minutes,
         quiet_baseline=args.quiet_baseline or not config.alerts.notify_on_baseline,
+        min_change_pct=config.alerts.min_change_pct,
     )
 
     exit_code = 0
     total = 0
     reports = []
+    changed = False
     try:
         # Con `--user` solo se revisa a esa persona, así que NO se puede podar
         # el resto de la lista: borraría del estado a todos los demás.
@@ -244,12 +245,15 @@ def cmd_check(args: argparse.Namespace) -> int:
         cooldown.forget(BLOCKED_KEY)
     finally:
         client.close()
-
-    changed = state.save()
-    cooldown.prune()
-    cooldown.save()
-    runtime.set("last_run_at", _utc_now())
-    runtime.save()
+        # Se guarda SIEMPRE, también si un aviso de Telegram falla a mitad o
+        # salta una excepción no prevista: lo ya procesado no se repite en la
+        # pasada siguiente. Antes, el guardado de después del `finally` no se
+        # ejecutaba en esos casos.
+        changed = state.save()
+        cooldown.prune()
+        cooldown.save()
+        runtime.set("last_run_at", _utc_now())
+        runtime.save()
 
     log.info(
         "Resumen: %s usuario(s), %s operación(es), %s peticiones HTTP, estado %s",
@@ -372,10 +376,13 @@ def cmd_resolve(args: argparse.Namespace) -> int:
                 continue
             cid = data.get("realCid", data.get("realCID"))
             full = f"{data.get('firstName','')} {data.get('lastName','')}".strip()
+            # En GitHub Actions el log es público: el nombre real del trader no
+            # puede salir ahí. En local sí se muestra.
+            nombre = "(oculto)" if en_github_actions() else (full or "(oculto)")
             print(
                 f"{username} -> username={data.get('username')} "
                 f"CID={cid} GCID={data.get('gcid')} "
-                f"nombre={full or '(oculto)'} "
+                f"nombre={nombre} "
                 f"cartera_privada={'no' if cid else '?'}"
             )
     except EvacaError as exc:

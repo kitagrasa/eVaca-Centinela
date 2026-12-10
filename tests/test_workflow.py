@@ -14,6 +14,7 @@ no se ejecuta y nadie se entera). Estos tests lo pillan antes de subir nada:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,33 @@ yaml = pytest.importorskip("yaml")
 
 RAIZ = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((RAIZ / ".github" / "workflows").glob("*.yml"))
+ACCION_ESTADO = RAIZ / ".github" / "actions" / "preparar-estado" / "action.yml"
+ACCION_AVISO = RAIZ / ".github" / "actions" / "avisar-fallo" / "action.yml"
+
+# En Windows puede existir `bash.exe` (el lanzador de WSL) sin ninguna distro
+# instalada: `shutil.which` lo encuentra, pero no ejecuta nada. Se prueba una
+# vez de verdad y, si no funciona, estos tests se saltan.
+_BASH_OK: bool | None = None
+
+
+def _bash_funciona() -> bool:
+    global _BASH_OK
+    if _BASH_OK is None:
+        if shutil.which("bash") is None:
+            _BASH_OK = False
+        else:
+            try:
+                _BASH_OK = (
+                    subprocess.run(
+                        ["bash", "-c", "exit 0"],
+                        capture_output=True,
+                        timeout=15,
+                    ).returncode
+                    == 0
+                )
+            except (OSError, subprocess.SubprocessError):
+                _BASH_OK = False
+    return _BASH_OK
 
 
 def cargar(ruta: Path) -> dict:
@@ -45,6 +73,12 @@ def pasos(doc: dict) -> list[dict]:
     return list(doc["jobs"].values())[0]["steps"]
 
 
+def texto_accion(ruta: Path) -> str:
+    """Todo el shell de una acción compuesta, para comprobarlo igual."""
+    doc = cargar(ruta)
+    return "\n".join(paso.get("run", "") for paso in doc["runs"]["steps"])
+
+
 # ---------------------------------------------------------------------- #
 # Formato general
 # ---------------------------------------------------------------------- #
@@ -61,8 +95,8 @@ def test_el_yaml_se_puede_leer(ruta):
 
 @pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
 def test_cada_paso_es_shell_valido(ruta, tmp_path):
-    if shutil.which("bash") is None:  # pragma: no cover
-        pytest.skip("bash no disponible")
+    if not _bash_funciona():  # pragma: no cover
+        pytest.skip("bash no disponible o sin distro WSL")
     for indice, paso in enumerate(pasos(cargar(ruta))):
         if "run" not in paso:
             continue
@@ -166,11 +200,17 @@ def test_el_aviso_de_fallo_manda_a_telegram(monitor):
     aviso = [
         p for p in pasos(monitor) if str(p.get("if", "")).strip() == "failure()"
     ][0]
-    assert "api.telegram.org" in aviso["run"]
-    assert "TELEGRAM_BOT_TOKEN" in aviso["env"]
-    assert "TELEGRAM_CHAT_ID" in aviso["env"]
+    assert str(aviso.get("uses", "")).endswith("avisar-fallo"), (
+        "el aviso de fallo debería usar la acción compuesta común"
+    )
+    accion = cargar(ACCION_AVISO)
+    assert "token" in accion["inputs"]
+    assert "chat_id" in accion["inputs"]
+    texto = texto_accion(ACCION_AVISO)
+    assert "api.telegram.org" in texto
+    assert "TOKEN" in texto and "CHAT_ID" in texto
     # Si no puede avisar, no debe tumbar el job con un error distinto.
-    assert "|| echo" in aviso["run"]
+    assert "|| echo" in texto
 
 
 def test_el_estado_se_guarda_pase_lo_que_pase(monitor):
@@ -188,16 +228,15 @@ def test_el_clon_es_superficial_y_de_la_rama_correcta(monitor):
 
     Con `--depth 1 --branch <rama>` el clon trae justo la rama del estado.
     """
-    preparar = [p for p in pasos(monitor) if "STATE_DEPLOY_KEY" in (p.get("env") or {})][0]
-    run = preparar["run"]
+    preparar = texto_accion(ACCION_ESTADO)
 
-    assert "--depth 1" in run, "el clon no es superficial: baja todo el historial"
-    assert '--branch "$STATE_BRANCH"' in run, (
+    assert "--depth 1" in preparar, "el clon no es superficial: baja todo el historial"
+    assert '--branch "$STATE_BRANCH"' in preparar, (
         "el clon superficial no indica la rama: si el HEAD del remoto no es la "
         "del estado, el clon quedaría vacío y se perdería el estado"
     )
     # Y debe haber salida para el repositorio recién creado (sin esa rama).
-    assert "init --quiet" in run, "no hay salida para un repositorio vacío"
+    assert "init --quiet" in preparar, "no hay salida para un repositorio vacío"
 
 
 def test_el_historial_se_compacta(monitor):
@@ -210,7 +249,10 @@ def test_el_historial_se_compacta(monitor):
     run = guardar["run"]
 
     assert "--orphan" in run, "no se está compactando el historial"
-    assert "--force" in run, "la compactación necesita reemplazar la rama remota"
+    assert "--force-with-lease" in run, (
+        "la compactación necesita reemplazar la rama remota, pero sin pisar "
+        "lo que haya entrado entre el fetch y el push"
+    )
     # La compactación debe incluir TODOS los ficheros de estado, no solo uno:
     # si se dejara fuera cooldown.json se perderían las marcas de avisos.
     assert "git add -A" in run
@@ -233,10 +275,15 @@ def test_la_compactacion_se_puede_desactivar(monitor):
 def test_soporta_repositorio_de_estado_privado(monitor):
     """El estado puede vivir fuera, para poder tener el código público."""
     preparar = [
-        p for p in pasos(monitor) if "STATE_REPO" in (p.get("env") or {})
+        p
+        for p in pasos(monitor)
+        if str(p.get("uses", "")).endswith("preparar-estado")
     ]
-    assert preparar, "no hay ningún paso que use STATE_REPO"
-    texto = "\n".join(p.get("run", "") for p in preparar)
+    assert preparar, "no hay ningún paso que use la acción de estado"
+    assert "state_repo" in (preparar[0].get("with") or {}), (
+        "la acción no recibe el repositorio de estado"
+    )
+    texto = texto_accion(ACCION_ESTADO)
     assert ".state-repo" in texto
     assert "EVACA_STATE" in "".join(
         str(p.get("env", {})) for p in pasos(monitor)
@@ -245,13 +292,11 @@ def test_soporta_repositorio_de_estado_privado(monitor):
 
 def test_acepta_deploy_key_y_token(monitor):
     """Las dos formas de identificarse deben estar soportadas."""
-    preparar = [
-        p for p in pasos(monitor) if "STATE_REPO" in (p.get("env") or {})
-    ][0]
-    assert "STATE_DEPLOY_KEY" in preparar["env"], "falta soporte de deploy key"
-    assert "STATE_REPO_TOKEN" in preparar["env"], "falta soporte de token"
+    accion = cargar(ACCION_ESTADO)
+    assert "deploy_key" in accion["inputs"], "falta soporte de deploy key"
+    assert "repo_token" in accion["inputs"], "falta soporte de token"
     # La deploy key tiene prioridad (no caduca y no se puede sobre-otorgar).
-    texto = preparar["run"]
+    texto = texto_accion(ACCION_ESTADO)
     assert "CREDENCIAL=deploy_key" in texto
     assert "CREDENCIAL=token" in texto
     assert texto.index("CREDENCIAL=deploy_key") < texto.index("CREDENCIAL=token")
@@ -264,44 +309,38 @@ def test_no_cae_al_modo_local_si_la_credencial_falla(monitor):
     avisaba con un warning y seguia en modo local: guardaba el estado real (a
     quien sigues y sus carteras) en el repositorio publico. Ahora se para.
     """
-    preparar = [
-        p for p in pasos(monitor) if "STATE_REPO" in (p.get("env") or {})
-    ][0]
-    texto = preparar["run"]
+    preparar = texto_accion(ACCION_ESTADO)
 
     # Antes de clonar se comprueba el acceso, y si no esta, se sale.
-    assert "git ls-remote" in texto
-    assert "No puedo acceder a" in texto
-    assert "::error::" in texto
+    assert "git ls-remote" in preparar
+    assert "No puedo acceder a" in preparar
+    assert "::error::" in preparar
 
     # Si el repositorio tiene la rama pero el clon falla, tampoco se empieza
     # de cero (eso mandaria lineas base y repetiria avisos).
-    assert "no he podido clonarla" in texto
-    assert "empiezo de cero" in texto  # solo para el caso "rama no existe"
-    assert texto.index("no he podido clonarla") < texto.index("empiezo de cero")
+    assert "no he podido clonarla" in preparar
+    assert "empiezo de cero" in preparar  # solo para el caso "rama no existe"
+    assert preparar.index("no he podido clonarla") < preparar.index("empiezo de cero")
 
 
 def test_el_clon_de_la_deploy_key_verifica_el_host(monitor):
     """Con StrictHostKeyChecking=yes, el known_hosts debe ser el correcto."""
-    preparar = [
-        p for p in pasos(monitor) if "STATE_DEPLOY_KEY" in (p.get("env") or {})
-    ][0]
-    texto = preparar["run"]
-    assert "StrictHostKeyChecking=yes" in texto
-    assert "IdentitiesOnly=yes" in texto
+    preparar = texto_accion(ACCION_ESTADO)
+    assert "StrictHostKeyChecking=yes" in preparar
+    assert "IdentitiesOnly=yes" in preparar
     # Claves de GitHub fijadas a mano, en vez de ssh-keyscan (que es TOFU).
     # Se miran solo las líneas de código: el comentario que lo explica sí
     # puede nombrarlo.
     codigo = [
-        linea for linea in texto.splitlines() if not linea.strip().startswith("#")
+        linea for linea in preparar.splitlines() if not linea.strip().startswith("#")
     ]
     assert not any("ssh-keyscan" in linea for linea in codigo), (
         "se está usando ssh-keyscan, que acepta la clave del servidor sin "
         "comprobarla la primera vez"
     )
-    assert "github.com ssh-ed25519 " in texto
+    assert "github.com ssh-ed25519 " in preparar
     # Permisos: ssh se niega a usar una clave legible por otros.
-    assert "chmod 600 ~/.ssh/state_key" in texto
+    assert "chmod 600 ~/.ssh/state_key" in preparar
 
 
 def test_el_clon_le_dice_a_git_que_use_la_clave(monitor):
@@ -312,17 +351,14 @@ def test_el_clon_le_dice_a_git_que_use_la_clave(monitor):
     con 'Permission denied (publickey)' aunque la deploy key esté bien puesta
     en GitHub. Hay que pasarle la clave explícitamente.
     """
-    preparar = [
-        p for p in pasos(monitor) if "STATE_DEPLOY_KEY" in (p.get("env") or {})
-    ][0]
-    texto = preparar["run"]
+    preparar = texto_accion(ACCION_ESTADO)
 
     # La clave debe pasarse a git para el clon inicial...
-    assert "GIT_SSH_COMMAND" in texto, (
+    assert "GIT_SSH_COMMAND" in preparar, (
         "el clon no recibe la clave: fallará con Permission denied"
     )
     # ...y quedar configurada en el repositorio clonado para el push.
-    assert "core.sshCommand" in texto, (
+    assert "core.sshCommand" in preparar, (
         "el push posterior no sabe qué clave usar"
     )
 
@@ -357,12 +393,10 @@ def test_las_claves_de_github_estan_bien_formadas(monitor):
     https://api.github.com/meta (sin necesidad de red aquí: se comprueba que
     son dos claves completas y de los tipos esperados).
     """
-    preparar = [
-        p for p in pasos(monitor) if "STATE_DEPLOY_KEY" in (p.get("env") or {})
-    ][0]
+    preparar = texto_accion(ACCION_ESTADO)
     claves = [
         linea.strip()
-        for linea in preparar["run"].splitlines()
+        for linea in preparar.splitlines()
         if linea.strip().startswith("github.com ")
     ]
     assert len(claves) == 2, f"esperaba 2 claves de GitHub, hay {len(claves)}"
@@ -402,14 +436,19 @@ def test_el_workflow_no_usa_el_secreto_evaca_users(monitor):
     Ese secreto tiene prioridad sobre `watchlist.md` (ver `config.py`), así que
     volver a enchufarlo dejaría la lista del repositorio de estado sin efecto.
     Y como los secretos son de solo escritura, nadie vería por qué sus cambios
-    no hacen nada hasta perder un buen rato.
+    no hacen nada hasta perder un buen rato. Se revisan TODOS los workflows,
+    no solo el del monitor.
     """
-    for paso in pasos(monitor):
-        assert "EVACA_USERS" not in (paso.get("env") or {}), (
-            f"el paso «{paso.get('name')}» pasa EVACA_USERS: ignoraría "
-            f"watchlist.md del repositorio de estado"
-        )
-    assert "EVACA_USERS" not in monitor["jobs"]["monitor"].get("env", {})
+    for ruta in WORKFLOWS:
+        doc = cargar(ruta)
+        for nombre, job in doc["jobs"].items():
+            assert "EVACA_USERS" not in (job.get("env") or {}), (
+                f"{ruta.name}, job {nombre}: pasa EVACA_USERS"
+            )
+            for paso in job["steps"]:
+                assert "EVACA_USERS" not in (paso.get("env") or {}), (
+                    f"{ruta.name}, paso «{paso.get('name')}»: pasa EVACA_USERS"
+                )
 
 
 def test_la_falta_de_lista_se_explica_bien(monitor):
@@ -453,10 +492,12 @@ def test_el_push_no_revierte_una_edicion_de_la_lista(monitor):
     """
     guardar = [p for p in pasos(monitor) if p.get("name") == "Guardar el estado"][0]
     run = guardar["run"]
-    indice_fetch = run.index("FETCH_HEAD")
+
+    # La rama se refresca antes de preparar el commit...
+    indice_fetch = run.index("git fetch --quiet --depth 1")
     indice_add = run.index("git add -A")
     assert indice_fetch < indice_add, (
-        "la lista se refresca después de preparar el commit: el push --force "
+        "la lista se refresca después de preparar el commit: el push "
         "revertiría la edición"
     )
     assert "watchlist.md" in run[indice_fetch:indice_add]
@@ -464,6 +505,8 @@ def test_el_push_no_revierte_una_edicion_de_la_lista(monitor):
         "el mapa privado no se refresca antes de compactar: la fila nueva que "
         "acaba de escribir el workflow de las series se perdería"
     )
+    # ...y el push no pisa lo que haya entrado entre el fetch y el envío.
+    assert "--force-with-lease" in run
 
 
 # ---------------------------------------------------------------------- #
@@ -499,11 +542,9 @@ def test_el_checkout_no_persiste_credenciales(monitor):
 
 def test_las_credenciales_del_estado_sobreviven_al_checkout(monitor):
     """Sin credenciales persistidas, cada modo pone la suya."""
-    preparar = [
-        p for p in pasos(monitor) if "STATE_REPO" in (p.get("env") or {})
-    ][0]
+    preparar = texto_accion(ACCION_ESTADO)
     # Token: cabecera en la config del clon, para el push y el fetch previo.
-    assert "extraheader" in preparar["run"]
+    assert "extraheader" in preparar
 
     guardar = [p for p in pasos(monitor) if p.get("name") == "Guardar el estado"][0]
     # Modo local: token del workflow en la URL del remoto.
@@ -538,3 +579,75 @@ def test_el_diagnostico_acepta_token_y_deploy_key():
     # El token se comprueba también contra la API (permiso de escritura real).
     assert "api.github.com/repos/" in texto
     assert "Contents: Read and write" in texto
+
+
+# ---------------------------------------------------------------------- #
+# Reglas comunes a todos los workflows
+# ---------------------------------------------------------------------- #
+@pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
+def test_todos_los_workflows_declaran_permisos(ruta):
+    """Un workflow con secretos no puede quedarse con los permisos por defecto."""
+    doc = cargar(ruta)
+    assert "permissions" in doc, f"{ruta.name} no declara 'permissions'"
+
+
+@pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
+def test_las_acciones_externas_estan_fijadas(ruta):
+    """Una etiqueta como `@v4` se puede mover; un SHA, no."""
+    patron = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    doc = cargar(ruta)
+    for nombre, job in doc["jobs"].items():
+        for paso in job["steps"]:
+            uses = str(paso.get("uses", "")).strip()
+            if not uses or uses.startswith("./") or uses.startswith("docker://"):
+                continue
+            assert patron.match(uses), (
+                f"{ruta.name}, job {nombre}, paso «{paso.get('name')}»: "
+                f"la acción {uses} no está fijada por SHA"
+            )
+
+
+@pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
+def test_los_inputs_no_se_interpolan_en_run(ruta):
+    """`${{ inputs.* }}` dentro de `run` permite inyección de shell."""
+    doc = cargar(ruta)
+    for job in doc["jobs"].values():
+        for paso in job["steps"]:
+            run = paso.get("run") or ""
+            assert "${{ inputs." not in run, (
+                f"{ruta.name}, paso «{paso.get('name')}»: un input se "
+                f"interpola dentro del shell"
+            )
+
+
+def test_el_dispatch_normal_no_fuerza_el_horario(monitor):
+    """cron-job.org también dispara `workflow_dispatch`: no puede forzar."""
+    run = _paso_revisar(monitor)["run"]
+    assert "github.event_name" not in run, (
+        "se usa el tipo de evento para forzar: las pasadas automáticas se "
+        "saltarían el horario de watchlist.yml"
+    )
+    assert 'if [ "$FORZAR" = "true" ]' in run
+    assert "forzar" in disparadores(monitor)["workflow_dispatch"]["inputs"]
+
+
+def test_los_dos_monitores_comparten_la_cola_del_estado(monitor):
+    """Sin una cola común, dos pasadas pueden duplicar avisos o pisarse."""
+    pp = cargar(RAIZ / ".github" / "workflows" / "monitorPP.yml")
+    assert monitor.get("concurrency", {}).get("group") == "eVaca-estado"
+    assert pp.get("concurrency", {}).get("group") == "eVaca-estado"
+
+
+def test_las_acciones_compuestas_existen():
+    assert ACCION_ESTADO.is_file(), "falta .github/actions/preparar-estado"
+    assert ACCION_AVISO.is_file(), "falta .github/actions/avisar-fallo"
+
+
+def test_monitor_pp_tambien_avisa_si_falla():
+    """Un fallo de las series no puede quedarse solo en la pestaña Actions."""
+    pp = cargar(RAIZ / ".github" / "workflows" / "monitorPP.yml")
+    avisos = [
+        p for p in pasos(pp) if str(p.get("if", "")).strip() == "failure()"
+    ]
+    assert avisos, "monitorPP no tiene red de seguridad"
+    assert str(avisos[-1].get("uses", "")).endswith("avisar-fallo")

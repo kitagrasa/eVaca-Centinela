@@ -8,7 +8,6 @@ haber iniciado sesión:
 
     GET /api/logininfo/v1.1/users/<usuario>                       -> usuario -> CID
     GET /sapi/trade-data-real/live/public/portfolios?cid=<cid>    -> cartera agregada
-    GET /sapi/trade-data-real/live/public/portfolios/exposure     -> % de cada activo
     GET /sapi/trade-data-real/live/public/positions?cid&instrumentId
                                                                   -> cada posición abierta
     GET /sapi/trade-data-real/history/public/portfolios/aggregated/breakdown?cid&startTime
@@ -320,23 +319,6 @@ class EvacaClient:
         if data is None:
             raise PrivatePortfolio(f"La cartera del CID {cid} es privada")
         return data
-
-    def get_exposure(self, cid: int) -> dict[int, float]:
-        """Porcentaje de la cartera que ocupa cada activo (suma ~100)."""
-        data = self._get_json(
-            "/sapi/trade-data-real/live/public/portfolios/exposure",
-            {"cid": cid},
-            private_ok=True,
-        )
-        if data is None:
-            raise PrivatePortfolio(f"La exposición del CID {cid} es privada")
-        result: dict[int, float] = {}
-        for row in data.get("InstrumentIdExposurePercentageList") or []:
-            try:
-                result[int(row["InstrumentID"])] = float(row["ExposurePercentage"])
-            except (KeyError, TypeError, ValueError):
-                continue
-        return result
 
     def get_positions(
         self, cid: int, instrument_id: int, *, sin_cache: bool = False

@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evaca_monitor.diff import (  # noqa: E402
     diff_snapshots,
-    es_cambio_invisible,
+    es_cambio_pequeno,
     netear,
-    quitar_cambios_invisibles,
+    quitar_cambios_pequenos,
     split_adjustment,
 )
 from evaca_monitor.models import Asset, EvacaUser, Position, Snapshot  # noqa: E402
@@ -676,14 +676,13 @@ def test_modo_cartera_tambien_vale_para_migrar():
 
 
 # ---------------------------------------------------------------------- #
-# Cambios que no se ven: el redondeo de `Invested`
+# Cambios por debajo del umbral: no se avisan
 # ---------------------------------------------------------------------- #
 def test_una_compra_de_milesimas_no_se_avisa():
     """26/10/2026: "COMPRA PARCIAL" con el mismo porcentaje antes y después.
 
     eVaca publica el `Invested` redondeado, así que un activo puede subir
-    milésimas sin que su dueño haya comprado nada. Ese cambio no se puede
-    enseñar (saldría "11,04% → 11,04%") y no hay nada que copiar.
+    milésimas sin que su dueño haya comprado nada.
     """
     cambios = netos(
         snap(total(1002, 11.0432, pct=11.0432)),
@@ -691,42 +690,53 @@ def test_una_compra_de_milesimas_no_se_avisa():
     )
 
     assert [c.kind for c in cambios] == ["increased"], "el diff sí ve el cambio"
-    assert es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == []
+    assert es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == []
 
 
-def test_una_compra_que_se_ve_en_el_mensaje_si_se_avisa():
+def test_una_compra_de_medio_punto_se_avisa():
+    """El umbral es 0,5 puntos de peso: justo el límite ya avisa."""
     cambios = netos(
-        snap(total(1002, 11.04, pct=11.04)),
-        snap(total(1002, 11.06, pct=11.06)),
+        snap(total(1002, 11.0, pct=11.0)),
+        snap(total(1002, 11.5, pct=11.5)),
     )
 
-    assert not es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == cambios
+    assert not es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == cambios
 
 
-def test_una_bajada_de_milesimas_tampoco_se_avisa():
-    """El mismo ruido, por el otro lado: 0,002% del activo no es una venta."""
+def test_justo_por_debajo_del_medio_punto_no_se_avisa():
     cambios = netos(
-        snap(total(1002, 11.0432, pct=11.0432)),
-        snap(total(1002, 11.0430, pct=11.0430)),
+        snap(total(1002, 11.0, pct=11.0)),
+        snap(total(1002, 11.4999, pct=11.4999)),
+    )
+
+    assert es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == []
+
+
+def test_el_umbral_no_distingue_compra_de_venta():
+    """Una bajada de 0,5 puntos se avisa igual que una subida."""
+    cambios = netos(
+        snap(total(1002, 11.0, pct=11.0)),
+        snap(total(1002, 10.5, pct=10.5)),
     )
 
     assert [c.kind for c in cambios] == ["reduced"]
-    assert es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == []
+    assert not es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == cambios
 
 
-def test_una_bajada_de_verdad_sigue_pasando_al_historico():
-    """Por encima del 0,05% no se toca aquí: decide `historial.arbitrar`."""
+def test_una_bajada_que_llega_al_umbral_sigue_pasando_al_historico():
+    """Por encima del umbral no se toca aquí: decide `historial.arbitrar`."""
     cambios = netos(
         snap(total(1002, 11.0432, pct=11.0432)),
-        snap(total(1002, 10.95, pct=10.95)),
+        snap(total(1002, 10.5, pct=10.5)),
     )
 
     assert [c.kind for c in cambios] == ["reduced"]
-    assert not es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == cambios
+    assert not es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == cambios
 
 
 def test_un_activo_nuevo_o_que_desaparece_nunca_se_filtra():
@@ -736,28 +746,27 @@ def test_un_activo_nuevo_o_que_desaparece_nunca_se_filtra():
 
     assert [c.kind for c in nuevo] == ["opened"]
     assert [c.kind for c in fuera] == ["closed"]
-    assert quitar_cambios_invisibles(nuevo) == nuevo
-    assert quitar_cambios_invisibles(fuera) == fuera
+    assert quitar_cambios_pequenos(nuevo) == nuevo
+    assert quitar_cambios_pequenos(fuera) == fuera
 
 
-def test_las_compras_visibles_y_las_invisibles_conviven():
-    """Se quita la de redondeo y se queda la de verdad: una pasada, dos activos."""
+def test_los_cambios_pequenos_y_los_grandes_conviven():
+    """Se quita el pequeño y se queda el de verdad: una pasada, dos activos."""
     cambios = netos(
         snap(total(1002, 11.0432, pct=11.0432), total(1003, 5.0, pct=5.0)),
         snap(total(1002, 11.0435, pct=11.0435), total(1003, 5.5, pct=5.5)),
     )
 
     assert [c.instrument_id for c in cambios] == [1002, 1003]
-    assert [c.instrument_id for c in quitar_cambios_invisibles(cambios)] == [1003]
+    assert [c.instrument_id for c in quitar_cambios_pequenos(cambios)] == [1003]
 
 
 def test_una_subida_de_milesimas_que_cambia_el_decimal_tampoco_se_avisa():
     """07/12/2026: TLT 16,784363 → 16,785463, un 0,0066%.
 
-    La subida cruzó el escalón de 0,01 (16,78% → 16,79%), así que la regla del
-    decimal no la paraba y salió como COMPRA PARCIAL. Pero son 0,0011 unidades
-    en una posición de 16,78: el reajuste de eVaca, no una compra. La caza el
-    mínimo relativo (0,05% del activo).
+    La subida cruzó el escalón de 0,01 (16,78% → 16,79%) y salió como COMPRA
+    PARCIAL: era el reajuste de eVaca, no una compra. Ahora la caza el umbral
+    de 0,5 puntos.
     """
     cambios = netos(
         snap(total(3020, 16.784363, pct=16.784363)),
@@ -766,37 +775,29 @@ def test_una_subida_de_milesimas_que_cambia_el_decimal_tampoco_se_avisa():
 
     assert [c.kind for c in cambios] == ["increased"]
     assert round(cambios[0].weight_before, 2) != round(cambios[0].weight_after, 2)
-    assert es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == []
+    assert es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == []
 
 
-def test_por_debajo_del_0_05_por_ciento_no_se_avisa_aunque_cambie_el_decimal():
-    """El mínimo relativo no depende de dónde caiga el escalón de 0,01.
-
-    Un 0,04% del activo es ruido; un 0,06% ya es una compra que se puede copiar.
-    """
-    invisible = netos(
-        snap(total(1002, 100.0, pct=100.0)),
-        snap(total(1002, 100.04, pct=100.04)),
-    )
-    visible = netos(
-        snap(total(1002, 100.0, pct=100.0)),
-        snap(total(1002, 100.06, pct=100.06)),
+def test_el_umbral_se_puede_cambiar():
+    """`alerts.min_change_pct`: con 1 punto, 0,5 puntos ya no avisa."""
+    cambios = netos(
+        snap(total(1002, 11.0, pct=11.0)),
+        snap(total(1002, 11.5, pct=11.5)),
     )
 
-    assert es_cambio_invisible(invisible[0])
-    assert not es_cambio_invisible(visible[0])
-    assert quitar_cambios_invisibles(invisible) == []
-    assert quitar_cambios_invisibles(visible) == visible
+    assert not es_cambio_pequeno(cambios[0])
+    assert es_cambio_pequeno(cambios[0], umbral=1.0)
+    assert quitar_cambios_pequenos(cambios, umbral=1.0) == []
 
 
-def test_una_compra_normal_pasa_el_minimo_relativo():
-    """Una compra de verdad (5%) no la toca ni el decimal ni el mínimo."""
+def test_una_compra_normal_queda_muy_por_encima_del_umbral():
+    """Una compra de verdad (5 puntos) no la toca el umbral."""
     cambios = netos(
         snap(total(1002, 10.0, pct=10.0)),
-        snap(total(1002, 10.5, pct=10.5)),
+        snap(total(1002, 15.0, pct=15.0)),
     )
 
-    assert not es_cambio_invisible(cambios[0])
-    assert quitar_cambios_invisibles(cambios) == cambios
+    assert not es_cambio_pequeno(cambios[0])
+    assert quitar_cambios_pequenos(cambios) == cambios
 

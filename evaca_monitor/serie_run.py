@@ -6,9 +6,12 @@ hay ni cuentas ni detalles de HTTP.
 
 Diseño de la pasada:
 
-* **diaria**: una petición al chart por trader y ninguna a la rentabilidad
-  mensual (salvo que todavía no haya datos guardados). Reconstruye el JSON y
-  el HTML y recalibra los meses cerrados con el `gain` que ya está guardado;
+* **diaria**: una petición al chart por trader, y ninguna más en lo que queda
+  de día en cuanto el chart guardado llega al día anterior (hora de Madrid). Si
+  aún no llega (eVaca publica con retraso), se reintenta en las pasadas
+  siguientes. Ninguna petición a la rentabilidad mensual salvo que todavía no
+  haya datos guardados o toque por calendario. Reconstruye el JSON y el HTML y
+  recalibra los meses cerrados con el `gain` que ya está guardado;
 * **mensual**: la rentabilidad se lee el día 5 (con **un** reintento el día 6
   si aún no ha salido) y otra vez el día 12, para corregir el cierre del mes
   anterior. `--force` fuerza la lectura cualquier día. Solo se usan **meses
@@ -37,7 +40,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -48,6 +51,9 @@ from .render import en_madrid
 from .serie import (
     ChartPoint,
     SeriesError,
+    _month_key,
+    _parse_start,
+    _prev_month,
     build_series_full,
     clean_monthly,
     daily_rows,
@@ -148,7 +154,7 @@ class SerieRun:
                 nuevos[identificador] = self._procesar(
                     usuario, identificador, momento, avisos
                 )
-            except (EvacaError, SeriesError) as exc:
+            except (EvacaError, SeriesError, OSError, ValueError) as exc:
                 mensaje = _sin_nombres(str(exc), usuario, identificador)
                 self._log.error("%s: %s", identificador, mensaje)
                 nuevos[identificador] = {
@@ -285,18 +291,36 @@ class SerieRun:
                     "no hay datos guardados y no se puede pedir al endpoint"
                 )
 
-            try:
-                chart_points = self._pedir_chart(usuario, identificador)
-                chart_ok = True
-            except (EvacaError, SeriesError) as exc:
-                mensaje = _sin_nombres(str(exc), usuario, identificador)
-                self._log.warning(
-                    "%s: no se pudo leer el chart (%s); se conservan los "
-                    "datos guardados",
+            # El chart solo se pide si el guardado todavía no llega a ayer
+            # (hora de Madrid): con varias pasadas al día, la primera que lo
+            # consigue deja sin petición a las demás. Si aún no llega (eVaca
+            # publica con retraso), se reintenta en la siguiente. `--force` lo
+            # pide siempre.
+            chart_guardado = _chart_from_stored(datos)
+            if (
+                not self._cfg.force
+                and chart_guardado
+                and chart_guardado[-1].date >= hoy - timedelta(days=1)
+            ):
+                chart_points = chart_guardado
+                self._log.info(
+                    "%s: el chart ya llega a %s; no se pide otra vez",
                     identificador,
-                    mensaje,
+                    chart_guardado[-1].date.isoformat(),
                 )
-                chart_points = _chart_from_stored(datos)
+            else:
+                try:
+                    chart_points = self._pedir_chart(usuario, identificador)
+                    chart_ok = True
+                except (EvacaError, SeriesError) as exc:
+                    mensaje = _sin_nombres(str(exc), usuario, identificador)
+                    self._log.warning(
+                        "%s: no se pudo leer el chart (%s); se conservan los "
+                        "datos guardados",
+                        identificador,
+                        mensaje,
+                    )
+                    chart_points = chart_guardado
             nuevo_fetched = marca if stats_pedidas else datos.fetched_at
 
         if not isinstance(payload, dict):  # pragma: no cover - ya validado
@@ -445,7 +469,7 @@ class SerieRun:
         if hoy.day in (primera, segunda):
             return True
         if primera < hoy.day <= primera + 1 and hoy.day < segunda:
-            anterior = _mes_anterior((hoy.year, hoy.month))
+            anterior = _prev_month((hoy.year, hoy.month))
             # Si el último mes guardado era el actual cuando se leyó, es un
             # MTD parcial: cuenta como que el cierre todavía no ha salido.
             if _mes_parcial(datos.fetched_at, hoy) == anterior:
@@ -566,7 +590,7 @@ class SerieRun:
         if self._cfg.dry_run:
             return
 
-        clave = _clave_mes(_mes_anterior((hoy.year, hoy.month)))
+        clave = _month_key(_prev_month((hoy.year, hoy.month)))
         info = auditoria.get(clave)
         if not isinstance(info, dict):
             return
@@ -692,6 +716,9 @@ class SerieRun:
                 ruta.unlink()
             except FileNotFoundError:
                 continue
+            except OSError as exc:
+                self._log.warning("%s: no puedo borrar %s (%s)", identificador, ruta.name, exc)
+                continue
             self._log.info("%s: eliminado %s", identificador, ruta.name)
 
     def _ruta_ids(self) -> Path:
@@ -727,16 +754,6 @@ def _stats_leidos_hoy(fetched_at: Any, hoy: date) -> bool:
     return momento is not None and en_madrid(momento).date() == hoy
 
 
-def _fecha_inicio(valor: Any) -> date | None:
-    """Fecha del campo `start` de un mes; None si no vale."""
-    if not isinstance(valor, str) or len(valor) < 10:
-        return None
-    try:
-        return date.fromisoformat(valor[:10])
-    except ValueError:
-        return None
-
-
 def _meses_cerrados(meses: list[Any], hoy: date) -> list[Any]:
     """Quita el mes en curso y los futuros: los stats solo valen cerrados."""
     actual = (hoy.year, hoy.month)
@@ -750,7 +767,7 @@ def _tiene_mes(payload: dict[str, Any], clave: tuple[int, int]) -> bool:
     for entrada in payload.get("monthly") or []:
         if not isinstance(entrada, dict):
             continue
-        inicio = _fecha_inicio(entrada.get("start"))
+        inicio = _parse_start(entrada.get("start"))
         if inicio is not None and (inicio.year, inicio.month) == clave:
             return True
     return False
@@ -762,7 +779,7 @@ def _meses_o_guion(
     """Lista de meses para el log, recortada si hay muchos."""
     if not claves:
         return "-"
-    texto = ", ".join(_clave_mes(clave) for clave in claves[:maximo])
+    texto = ", ".join(_month_key(clave) for clave in claves[:maximo])
     if len(claves) > maximo:
         texto += f" (+{len(claves) - maximo})"
     return texto
@@ -846,7 +863,7 @@ def _payload_mensual(payload: dict[str, Any], hoy: date) -> dict[str, Any]:
     for entrada in payload.get("monthly") or []:
         if not isinstance(entrada, dict):
             continue
-        inicio = _fecha_inicio(entrada.get("start"))
+        inicio = _parse_start(entrada.get("start"))
         if inicio is None or (inicio.year, inicio.month) >= (hoy.year, hoy.month):
             continue
         limpia: dict[str, Any] = {
@@ -961,17 +978,6 @@ def _notificador_configurado(notifier: Any) -> bool:
     if notifier is None:
         return False
     return bool(getattr(notifier, "configured", True))
-
-
-def _clave_mes(clave: tuple[int, int]) -> str:
-    return f"{clave[0]:04d}-{clave[1]:02d}"
-
-
-def _mes_anterior(clave: tuple[int, int]) -> tuple[int, int]:
-    anio, mes = clave
-    if mes == 1:
-        return anio - 1, 12
-    return anio, mes - 1
 
 
 def _dentro_del_repositorio(ruta: Path) -> bool:

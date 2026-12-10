@@ -21,6 +21,7 @@ alerts:
   notify_on_baseline: true     # mensaje de bienvenida la 1ª vez que ve a un usuario
   notify_on_error: true        # avisa si eVaca bloquea o falla
   error_cooldown_minutes: 180  # ...como máximo una vez cada 3 horas
+  min_change_pct: 0.5          # solo avisa si el peso del activo cambia 0,5 puntos o más
 
 # ---------------------------------------------------------------------------
 # Series para Portfolio Performance (subcomando `series`).

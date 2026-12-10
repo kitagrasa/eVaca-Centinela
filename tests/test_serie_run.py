@@ -109,7 +109,7 @@ def ejecutar(
     pausas = pausas if pausas is not None else []
     config = Config(
         users=list(usuarios) if usuarios is not None else ["uno", "dos"],
-        series=series or SeriesConfig(pause_seconds=3.0, cache_minutes=60),
+        series=series or SeriesConfig(pause_seconds=3.0),
         users_source=entorno.watchlist,
     )
     run = SerieRun(
@@ -355,8 +355,9 @@ def test_la_rentabilidad_no_se_repite_pasada_la_hora(
 ) -> None:
     """La rentabilidad es mensual: no se vuelve a pedir por pasar una hora.
 
-    El chart sí se pide en cada pasada; la rentabilidad solo en los días 5 y
-    12 (o con --force).
+    Aquí no hay chart guardado (el doble no lo devuelve), así que el chart se
+    sigue intentando en cada pasada; la rentabilidad solo en los días 5 y 12
+    (o con --force).
     """
     entorno = entorno_base(tmp_path)
     ejecutar(entorno, ClienteFalso({"uno": payload_simple, "dos": payload_simple}))
@@ -733,6 +734,110 @@ def test_el_error_guardado_no_lleva_el_nombre(tmp_path: Path) -> None:
 # ----------------------------------------------------------------------
 def instante(anio: int, mes: int, dia: int) -> datetime:
     return datetime(anio, mes, dia, 0, 30, tzinfo=UTC)
+
+
+# ----------------------------------------------------------------------
+# El chart no se pide si ya llega al día anterior
+# ----------------------------------------------------------------------
+def test_no_se_pide_el_chart_cuando_ya_llega_a_ayer(tmp_path):
+    """Con varias pasadas al día, la primera que tiene ayer deja sin petición al resto.
+
+    El chart trae también sábados y domingos (planos), así que "ayer" existe
+    todos los días y no hace falta mirar el calendario de bolsa.
+    """
+    entorno = entorno_base(tmp_path)
+    payload = payload_meses({"2025-04": 5.0})
+    # Domingo 4 de mayo: el chart llega al sábado 3 (plano), que es "ayer".
+    chart = payload_chart(puntos_diarios(date(2025, 3, 31), date(2025, 5, 3)))
+    primera = ClienteFalso({"uno": payload}, charts={"uno": chart})
+    ejecutar(entorno, primera, usuarios=["uno"], reloj=lambda: instante(2025, 5, 4))
+    assert primera.chart_pedidos == [("uno", "lastTwoYears")]
+
+    segunda = ClienteFalso({})
+    ejecutar(entorno, segunda, usuarios=["uno"], reloj=lambda: instante(2025, 5, 4))
+    assert segunda.chart_pedidos == []
+    assert segunda.pedidos == []
+
+
+def test_al_dia_siguiente_se_reanuda_la_peticion(tmp_path):
+    """El 4 de junio ya no vale con el 2: se pide hasta conseguir el 3."""
+    entorno = entorno_base(tmp_path)
+    payload = payload_meses({"2025-04": 5.0})
+    ejecutar(
+        entorno,
+        ClienteFalso(
+            {"uno": payload},
+            charts={
+                "uno": payload_chart(
+                    puntos_diarios(date(2025, 4, 1), date(2025, 6, 2))
+                )
+            },
+        ),
+        usuarios=["uno"],
+        reloj=lambda: instante(2025, 6, 3),
+    )
+
+    cliente = ClienteFalso(
+        charts={
+            "uno": payload_chart(
+                puntos_diarios(date(2025, 4, 1), date(2025, 6, 3))
+            )
+        }
+    )
+    ejecutar(entorno, cliente, usuarios=["uno"], reloj=lambda: instante(2025, 6, 4))
+    assert cliente.chart_pedidos == [("uno", "lastTwoYears")]
+
+
+def test_si_el_chart_no_llega_a_ayer_se_sigue_pidiendo(tmp_path):
+    """Mientras eVaca no publique ayer, cada pasada reintenta."""
+    entorno = entorno_base(tmp_path)
+    payload = payload_meses({"2025-04": 5.0})
+    ejecutar(
+        entorno,
+        ClienteFalso(
+            {"uno": payload},
+            charts={
+                "uno": payload_chart(
+                    puntos_diarios(date(2025, 3, 31), date(2025, 4, 30))
+                )
+            },
+        ),
+        usuarios=["uno"],
+        reloj=lambda: instante(2025, 5, 2),
+    )
+
+    # Sigue en el 30 de abril: ayer es el 1 de mayo, así que se vuelve a pedir.
+    cliente = ClienteFalso(
+        charts={
+            "uno": payload_chart(
+                puntos_diarios(date(2025, 3, 31), date(2025, 4, 30))
+            )
+        }
+    )
+    ejecutar(entorno, cliente, usuarios=["uno"], reloj=lambda: instante(2025, 5, 2))
+    assert cliente.chart_pedidos == [("uno", "lastTwoYears")]
+
+
+def test_force_pide_el_chart_aunque_ya_llegue_a_ayer(tmp_path):
+    entorno = entorno_base(tmp_path)
+    payload = payload_meses({"2025-04": 5.0})
+    chart = payload_chart(puntos_diarios(date(2025, 3, 31), date(2025, 5, 1)))
+    ejecutar(
+        entorno,
+        ClienteFalso({"uno": payload}, charts={"uno": chart}),
+        usuarios=["uno"],
+        reloj=lambda: instante(2025, 5, 2),
+    )
+
+    cliente = ClienteFalso({"uno": payload}, charts={"uno": chart})
+    ejecutar(
+        entorno,
+        cliente,
+        usuarios=["uno"],
+        reloj=lambda: instante(2025, 5, 2),
+        force=True,
+    )
+    assert cliente.chart_pedidos == [("uno", "lastTwoYears")]
 
 
 def test_la_rentabilidad_no_se_pide_un_dia_normal(
