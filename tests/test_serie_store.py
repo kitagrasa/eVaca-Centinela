@@ -1,8 +1,8 @@
 """Tests de lectura y escritura de los ficheros de las series.
 
-Portados de eVaca-PP. El nombre del trader se sustituye por el id opaco: es lo
-único que cambia en el formato, y es justo lo que no puede salir del
-repositorio privado.
+Portados de eVaca-PP. El nombre del trader se sustituye por el id: es lo único
+que cambia en el formato, y es justo lo que no puede salir del repositorio
+privado.
 """
 
 from __future__ import annotations
@@ -126,11 +126,11 @@ def test_guarda_y_recupera_una_serie(tmp_path: Path) -> None:
 
 def test_el_json_guardado_lleva_el_id_y_no_el_nombre(tmp_path: Path) -> None:
     ruta = tmp_path / "serie.json"
-    serie_store.save_serie(ruta, SerieData(serie="0f1e2d3c4b5a"))
+    serie_store.save_serie(ruta, SerieData(serie="0f1e2d3c4-ab"))
 
     guardado = json.loads(ruta.read_text(encoding="utf-8"))
 
-    assert guardado["id"] == "0f1e2d3c4b5a"
+    assert guardado["id"] == "0f1e2d3c4-ab"
     assert "trader" not in guardado
     assert "usuario" not in guardado
 
@@ -296,7 +296,7 @@ def test_el_state_guarda_el_ultimo_mes_avisado_por_id(tmp_path: Path) -> None:
     estado = {
         "last_run": "2026-11-02T00:30:00+00:00",
         "results": {},
-        "alerts": {"0f1e2d3c4b5a": {"month": "2026-10", "stats_pct": 2.4}},
+        "alerts": {"0f1e2d3c4-ab": {"month": "2026-10", "stats_pct": 2.4}},
     }
 
     serie_store.save_state(ruta, estado)

@@ -5,8 +5,9 @@ punto. Las marcas de tipo y la rentabilidad van como atributos del ``<tr>``,
 que Portfolio Performance ignora; los espacios decorativos son seguros porque
 PP recorta el texto de las celdas antes de convertirlo.
 
-El título y el ``<h1>`` llevan el id opaco de la serie, nunca el nombre del
-trader: este fichero se publica en el repositorio del código.
+El título y el ``<h1>`` llevan el id de la serie (9 hex y una pista de 2
+caracteres), nunca el nombre completo del trader: este fichero se publica en el
+repositorio del código.
 """
 
 from __future__ import annotations
@@ -58,9 +59,10 @@ RENTAB_FIELD_MIN = 10
 def render(serie: str, rows: Iterable[PriceRow]) -> str:
     """Devuelve el HTML completo de la serie, de la más reciente a la más antigua.
 
-    `serie` es el id opaco (`serie_id`), nunca el nombre del trader. Recibe
-    las filas ya preparadas para PP: la serie real más la rejilla diaria de
-    los meses cerrados (`serie.daily_rows`).
+    `serie` es el id (`serie_id`: 9 hex y una pista de 2 caracteres), nunca el
+    nombre completo del trader. Recibe las filas ya preparadas para PP: la
+    serie real más la rejilla diaria de los meses cerrados
+    (`serie.daily_rows`).
 
     El orden descendente es solo de presentación: PP vuelve a ordenar las
     filas por fecha antes de importarlas, así que no cambia nada en el valor.

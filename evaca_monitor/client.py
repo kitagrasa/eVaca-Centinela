@@ -386,7 +386,7 @@ class EvacaClient:
 
         El mensaje de error no repite el nombre de usuario: el log del
         repositorio público no puede llevarlo (quien lo necesite, que lo
-        cambie por el id opaco con `serie.serie_id`).
+        cambie por el id con `serie.serie_id`).
         """
         usuario = username.strip()
         try:

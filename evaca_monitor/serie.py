@@ -30,8 +30,9 @@ Si una lectura de stats cambia el cierre de un mes que el chart ya no cubre
 forma hasta el cierre nuevo: el mes no se queda con los días de un cierre
 viejo.
 
-Ningún dato de este módulo lleva el nombre del trader: todo lo que se publica
-se nombra con `serie_id(usuario)`, un identificador opaco y estable.
+Ningún dato de este módulo lleva el nombre completo del trader: todo lo que se
+publica se nombra con `serie_id(usuario)`, un identificador estable que acaba
+en una pista de 2 caracteres del usuario.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ import calendar
 import hashlib
 import logging
 import math
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -86,7 +88,16 @@ TOLERANCIA_SIN_CALIBRAR = 0.1
 # Prefijo del hash. No es decorativo: separa estos ids de cualquier otro hash
 # que se pudiera calcular con el mismo nombre de usuario.
 PREFIJO_ID = "evaca:"
-LONGITUD_ID = 12
+
+# Forma del id publicado: `0f1e2d3c4-ab`, siempre 12 caracteres.
+#   9 hex del sha256 + "-" + 2 caracteres del usuario (minúsculas, ASCII).
+# Los 9 hex son aleatorios y no se pueden leer al revés; la pista solo sirve
+# para reconocer la serie de un vistazo. Cambiar estas cifras cambia TODAS las
+# URLs del feed y obliga a migrar los ficheros: no se tocan a la ligera.
+HEX_ID = 9
+PISTA_ID = 2
+# Longitud del id anterior (12 hex), solo para migrar ficheros ya publicados.
+HEX_ID_HEREDADO = 12
 
 # Periodos que admite el chart público.
 CHART_PERIODS = frozenset(
@@ -180,23 +191,52 @@ class SeriesBuild:
     months: dict[str, dict[str, Any]]
 
 
-def serie_id(usuario: str) -> str:
-    """Identificador opaco y estable de un trader: 12 hex de sha256.
+def _hash_usuario(usuario: str) -> str:
+    """sha256 del usuario normalizado, en hexadecimal completo."""
+    limpio = usuario.strip().lower()
+    return hashlib.sha256(f"{PREFIJO_ID}{limpio}".encode("utf-8")).hexdigest()
 
-    `serie_id(u) = sha256("evaca:" + u.strip().lower()).hexdigest()[:12]`.
+
+def pista_id(usuario: str) -> str:
+    """Los 2 caracteres del usuario que lleva el id, con relleno a la izquierda.
+
+    Minúsculas y solo ASCII `a-z0-9`: los acentos se quitan (`á` pasa a `a`) y
+    lo que no sea letra o número se descarta (`ana.b` pasa a `an`). Si después
+    de filtrar quedan menos de 2 se rellenan con `-` por delante (`a` pasa a
+    `-a` y un nombre sin letras ni números pasa a `--`).
+    """
+    texto = unicodedata.normalize("NFKD", usuario.strip().lower())
+    letras = [
+        caracter for caracter in texto if caracter.isascii() and caracter.isalnum()
+    ]
+    return "".join(letras[:PISTA_ID]).rjust(PISTA_ID, "-")
+
+
+def serie_id(usuario: str) -> str:
+    """Identificador estable de un trader: 9 hex + "-" + 2 caracteres.
+
+    `serie_id(u) = sha256("evaca:" + u.strip().lower())[:9] + "-" + pista(u)`.
 
     Todo lo que se publica (`data/series/<id>.json`, `data/prices/<id>` y el
-    resumen de `data/state.json`) se nombra con este id: el nombre del trader
-    solo existe en la lista privada y en el mapa privado (`Mapas.md`).
+    resumen de `data/state.json`) se nombra con este id: el nombre completo del
+    trader solo existe en la lista privada y en el mapa privado (`Mapas.md`), y
+    el id lleva una pista de 2 caracteres, nunca el nombre entero.
 
     Es determinista a propósito: el mismo usuario da siempre el mismo id, así
-    que su serie no se pierde entre pasadas. Y no se puede leer al revés: con
-    el id solo no se puede saber de quién es.
+    que su serie no se pierde entre pasadas. Los 9 hex no dicen de quién es: la
+    pista solo insinúa las 2 primeras letras del usuario.
     """
-    limpio = usuario.strip().lower()
-    return hashlib.sha256(f"{PREFIJO_ID}{limpio}".encode("utf-8")).hexdigest()[
-        :LONGITUD_ID
-    ]
+    return f"{_hash_usuario(usuario)[:HEX_ID]}-{pista_id(usuario)}"
+
+
+def serie_id_heredado(usuario: str) -> str:
+    """Id de antes (`sha256(...)[:12]`): solo para migrar ficheros publicados.
+
+    Los ids anteriores no se pueden recalcular de otra forma, así que esta
+    fórmula se conserva para localizar la serie de un trader la primera vez
+    que se ejecuta esta versión.
+    """
+    return _hash_usuario(usuario)[:HEX_ID_HEREDADO]
 
 
 def parse_monthly(payload: Any) -> list[MonthGain]:

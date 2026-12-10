@@ -1,19 +1,20 @@
-"""Tests de la identidad opaca y del mapa privado de ids.
+"""Tests de la identidad con pista y del mapa privado de ids.
 
 Aquí se comprueba lo que hace privado el repositorio del código: los ids son
-estables, no se pueden leer al revés, el mapa solo mantiene a los traders
-activos y nunca se escribe dentro del repositorio público.
+estables, llevan solo 2 caracteres del usuario, el mapa mantiene solo a los
+traders activos y nunca se escribe dentro del repositorio público.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from pathlib import Path
 
-from evaca_monitor import serie_store
+from evaca_monitor import serie_run, serie_store
 from evaca_monitor.config import Config, SeriesConfig
-from evaca_monitor.serie import serie_id
+from evaca_monitor.serie import pista_id, serie_id, serie_id_heredado
 from evaca_monitor.serie_run import (
     RAIZ_CODIGO,
     RunConfig,
@@ -46,7 +47,7 @@ def filas_del_texto(texto: str) -> list[list[str]]:
 # serie_id
 # ---------------------------------------------------------------------- #
 def test_el_id_se_calcula_con_la_formula_acordada() -> None:
-    esperado = hashlib.sha256(b"evaca:usuario.ejemplo").hexdigest()[:12]
+    esperado = hashlib.sha256(b"evaca:usuario.ejemplo").hexdigest()[:9] + "-us"
 
     assert serie_id("Usuario.Ejemplo") == esperado
 
@@ -56,13 +57,39 @@ def test_el_id_es_estable_sin_espacios_ni_mayusculas() -> None:
     assert serie_id("uno") == serie_id("UNO")
 
 
-def test_el_id_es_opaco() -> None:
+def test_el_id_lleva_la_pista_de_dos_caracteres() -> None:
+    assert serie_id("juan.perez").endswith("-ju")
+    assert serie_id("AB.CD").endswith("-ab")  # minúsculas y sin puntos
+    assert pista_id("ñandú") == "na"  # sin acentos
+    assert pista_id("ana.b") == "an"  # fuera lo que no es letra o número
+
+
+def test_la_pista_se_rellena_con_guiones_si_el_usuario_es_corto() -> None:
+    assert pista_id("ab") == "ab"
+    assert pista_id("a") == "-a"
+    assert pista_id("") == "--"
+    assert pista_id("·.·") == "--"  # ni una letra ni un número
+
+
+def test_el_id_tiene_siempre_la_misma_forma() -> None:
+    for usuario in ("uno", "juan.perez", "AB.CD", "ab", "a", ""):
+        identificador = serie_id(usuario)
+        assert len(identificador) == 12
+        assert re.fullmatch(r"[0-9a-f]{9}-[a-z0-9-]{2}", identificador)
+
+
+def test_el_id_no_lleva_el_nombre_completo() -> None:
     identificador = serie_id("un_nombre_larguisimo")
 
-    assert len(identificador) == 12
-    assert int(identificador, 16) >= 0  # solo dígitos hexadecimales
     assert "nombre" not in identificador
+    assert identificador.endswith("-un")
     assert identificador != serie_id("otro_nombre")
+
+
+def test_el_id_anterior_conserva_la_formula_de_12_hex() -> None:
+    esperado = hashlib.sha256(b"evaca:usuario.ejemplo").hexdigest()[:12]
+
+    assert serie_id_heredado("Usuario.Ejemplo") == esperado
 
 
 # ---------------------------------------------------------------------- #
@@ -89,10 +116,11 @@ def test_el_repositorio_del_feed_sale_del_entorno(monkeypatch) -> None:
     assert serie_store.feed_repo() == "repo-explicito"
 
 
-def test_la_url_del_feed_no_lleva_el_nombre() -> None:
+def test_la_url_del_feed_no_lleva_el_nombre_completo() -> None:
     url = serie_store.feed_url(serie_id("TraderSecreto"), OWNER)
 
     assert "tradersecreto" not in url.lower()
+    assert url.endswith("-tr")  # solo la pista de 2 caracteres
     assert "watchlist" not in url
 
 
@@ -181,6 +209,17 @@ def test_sin_mapa_anterior_no_hay_filas(tmp_path: Path) -> None:
     assert serie_store.load_ids_map(tmp_path / "no-existe.md") == []
     assert serie_store.parse_ids_map("") == []
     assert serie_store.parse_ids_map("# solo comentarios\n") == []
+
+
+def test_dos_usuarios_con_el_mismo_id_no_escriben_el_mapa(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Un choque del hash fusionaría dos traders: mejor parar sin escribir."""
+    monkeypatch.setattr(serie_run, "serie_id", lambda usuario: "000000000-xx")
+    run = _run(tmp_path, usuarios=["uno", "dos"])
+
+    assert run.run_ids(imprimir=False) == 1
+    assert not (tmp_path / serie_store.IDS_FILENAME).exists()
 
 
 # ---------------------------------------------------------------------- #

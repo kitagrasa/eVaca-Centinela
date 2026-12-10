@@ -6,7 +6,8 @@ Si el programa muere a mitad, nunca queda un JSON a medio escribir.
 Hay tres sitios dentro de `data/`, y solo estos:
 
 * `data/series/<id>.json` -> datos internos de cada serie (payload mensual,
-  `fetched_at` e histórico). Se publica: lleva **solo el id**, nunca el nombre.
+  `fetched_at` e histórico). Se publica: lleva **solo el id** (9 hex y una
+  pista de 2 caracteres), nunca el nombre completo.
 * `data/prices/<id>`      -> tabla HTML que descarga Portfolio Performance.
 * `data/state.json`       -> resumen de la última pasada, con ids.
 
@@ -148,8 +149,9 @@ def state_path(data_dir: str | os.PathLike[str]) -> Path:
 class SerieData:
     """Contenido completo de `data/series/<id>.json`.
 
-    `serie` es el id opaco. No hay ningún campo con el nombre del trader: si
-    lo hubiera, se publicaría con el repositorio.
+    `serie` es el id (9 hex y una pista de 2 caracteres). No hay ningún campo
+    con el nombre completo del trader: si lo hubiera, se publicaría con el
+    repositorio.
     """
 
     def __init__(

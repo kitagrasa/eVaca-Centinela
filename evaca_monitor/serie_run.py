@@ -27,8 +27,9 @@ Diseño de la pasada:
   trader y se reintenta en la siguiente pasada;
 * `--dry-run` no toca la red ni el disco y no envía avisos.
 
-En el log y en `data/state.json` solo aparecen ids opacos (`serie.serie_id`) y
-recuentos: el nombre del trader no puede acabar en el repositorio público.
+En el log y en `data/state.json` solo aparecen ids (`serie.serie_id`, con una
+pista de 2 caracteres del usuario) y recuentos: el nombre completo del trader
+no puede acabar en el repositorio público.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from .serie import (
     parse_chart_points,
     parse_monthly,
     serie_id,
+    serie_id_heredado,
 )
 from .serie_html import render as render_html
 
@@ -126,15 +128,28 @@ class SerieRun:
             )
             return 1
 
+        repetidos = _ids_duplicados(usuarios)
+        if repetidos:
+            self._log.error(
+                "Dos o más traders comparten el mismo id (%s): no se escribe "
+                "nada. Revisa el mapa privado de ids.",
+                ", ".join(repetidos),
+            )
+            self._avisar_choque(repetidos)
+            return 1
+
         activos = self._activos(usuarios)
         if activos is None:
             return 1
 
         directorio = self._cfg.data_dir
         estado = serie_store.load_state(serie_store.state_path(directorio))
-        previos: dict[str, Any] = dict(estado.get("results") or {})
-        avisos: dict[str, Any] = dict(estado.get("alerts") or {})
-        borrar = self._a_borrar(activos, previos)
+        previos: dict[str, Any] = _migrar_claves(
+            dict(estado.get("results") or {}), usuarios
+        )
+        avisos: dict[str, Any] = _migrar_claves(
+            dict(estado.get("alerts") or {}), usuarios
+        )
 
         # Con --usuario se conservan los resultados de los demás traders.
         nuevos: dict[str, Any] = {}
@@ -174,7 +189,9 @@ class SerieRun:
             )
             return 0 if fallos == 0 else 1
 
-        for identificador in borrar:
+        # Se calcula al final, con los ficheros nuevos ya escritos: un id
+        # anterior solo se retira cuando su serie está guardada con el nuevo.
+        for identificador in self._a_borrar(activos, previos):
             self._borrar(identificador)
             avisos.pop(identificador, None)
 
@@ -204,6 +221,15 @@ class SerieRun:
             self._log.error(
                 "La lista de seguimiento no tiene ningún trader activo; "
                 "no se escribe el mapa"
+            )
+            return 1
+
+        repetidos = _ids_duplicados(usuarios)
+        if repetidos:
+            self._log.error(
+                "Dos o más traders comparten el mismo id (%s): no se escribe "
+                "el mapa. Revisa la lista de seguimiento.",
+                ", ".join(repetidos),
             )
             return 1
 
@@ -251,7 +277,9 @@ class SerieRun:
         directorio = self._cfg.data_dir
         ruta_datos = serie_store.serie_path(directorio, identificador)
         ruta_html = serie_store.price_path(directorio, identificador)
-        datos = serie_store.load_serie(ruta_datos, identificador)
+        datos = serie_store.load_serie(
+            self._ruta_origen(directorio, usuario, ruta_datos), identificador
+        )
         hoy = en_madrid(momento).date()
         marca = serie_store.utc_now_iso(momento)
 
@@ -414,6 +442,21 @@ class SerieRun:
             "error": None,
         }
 
+    def _ruta_origen(
+        self, directorio: Path, usuario: str, ruta_nueva: Path
+    ) -> Path:
+        """De dónde leer la serie: del id nuevo o, la primera vez, del anterior.
+
+        Las series publicadas antes de esta versión se llaman con 12 hex; se
+        leen una vez y se guardan con el id nuevo. Así no se pierde el
+        histórico ni se piden otra vez los datos. El fichero viejo lo retira
+        `_a_borrar` cuando el nuevo ya existe.
+        """
+        if ruta_nueva.exists():
+            return ruta_nueva
+        heredada = serie_store.serie_path(directorio, serie_id_heredado(usuario))
+        return heredada if heredada.exists() else ruta_nueva
+
     # ------------------------------------------------------------------
     # Peticiones
     # ------------------------------------------------------------------
@@ -569,6 +612,36 @@ class SerieRun:
     # ------------------------------------------------------------------
     # Avisos por Telegram
     # ------------------------------------------------------------------
+    def _avisar_choque(self, repetidos: list[str]) -> None:
+        """Avisa por Telegram de un id repetido: dos traders no pueden compartirlo.
+
+        Sin Telegram configurado (o si el envío falla) se queda en el log: es
+        un caso que no debe impedir que el operador vea el error de la pasada.
+        No lleva nombres, solo el id: el mapa privado dice de quién es.
+        """
+        if not _notificador_configurado(self._notifier):
+            return
+        mensaje = "\n".join(
+            [
+                "⚠️ <b>Series detenidas</b>",
+                "Dos o más traders comparten el mismo id:",
+                ", ".join(f"<code>{html.escape(i)}</code>" for i in repetidos),
+                "",
+                "No se ha escrito nada. Revisa la lista de seguimiento y el "
+                "mapa privado.",
+            ]
+        )
+        try:
+            enviado = self._notifier.send(mensaje)
+        except Exception as exc:  # noqa: BLE001 - el aviso no corta la salida
+            self._log.error(
+                "No se pudo enviar el aviso de id repetido (%s)",
+                type(exc).__name__,
+            )
+            return
+        if enviado is False:
+            self._log.error("No se pudo enviar el aviso de id repetido")
+
     def _avisar(
         self,
         usuario: str,
@@ -687,7 +760,12 @@ class SerieRun:
     def _a_borrar(
         self, activos: list[str], previos: dict[str, Any]
     ) -> list[str]:
-        """Series que ya no están activas y hay que quitar del repositorio."""
+        """Series que ya no están activas y hay que quitar del repositorio.
+
+        Un id anterior (12 hex) solo se retira cuando la serie ya está guardada
+        con el id nuevo: si esa pasada falló, el fichero viejo es la única
+        copia y se conserva hasta el siguiente intento.
+        """
         if self._cfg.usuario is not None:
             return []
         actuales = {serie_id(usuario) for usuario in activos}
@@ -699,10 +777,15 @@ class SerieRun:
         for ruta in serie_store.prices_dir(directorio).glob("*"):
             if ruta.is_file() and not ruta.name.startswith("."):
                 existentes.add(ruta.name)
+        pendientes = {
+            serie_id_heredado(usuario)
+            for usuario in activos
+            if not serie_store.serie_path(directorio, serie_id(usuario)).exists()
+        }
         return sorted(
             identificador
             for identificador in existentes
-            if identificador not in actuales
+            if identificador not in actuales and identificador not in pendientes
         )
 
     def _borrar(self, identificador: str) -> None:
@@ -737,6 +820,38 @@ class SerieRun:
 def en_github_actions() -> bool:
     """¿Se ejecuta dentro de GitHub Actions? El log de allí es público."""
     return os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true"
+
+
+def _ids_duplicados(usuarios: list[str]) -> list[str]:
+    """Ids que comparten dos traders distintos (choque del hash).
+
+    Con 9 hex es prácticamente imposible, pero un choque fusionaría dos
+    personas en una fila del mapa y una serie pisaría a la otra sin avisar.
+    """
+    vistos: dict[str, str] = {}
+    repetidos: list[str] = []
+    for usuario in usuarios:
+        clave = usuario.strip().lower()
+        identificador = serie_id(usuario)
+        if vistos.setdefault(identificador, clave) != clave:
+            if identificador not in repetidos:
+                repetidos.append(identificador)
+    return repetidos
+
+
+def _migrar_claves(mapa: dict[str, Any], usuarios: list[str]) -> dict[str, Any]:
+    """Pasa al id nuevo lo que estaba guardado con el id anterior (una vez).
+
+    Los avisos y los resultados de `data/state.json` se guardan por id: sin
+    esto, al cambiar la fórmula se perdería el mes ya avisado de cada trader y
+    podría repetirse un aviso. Si el id nuevo ya existe, manda el suyo.
+    """
+    for usuario in usuarios:
+        nuevo = serie_id(usuario)
+        viejo = serie_id_heredado(usuario)
+        if viejo in mapa:
+            mapa.setdefault(nuevo, mapa.pop(viejo))
+    return mapa
 
 
 def _payload_valido(payload: Any) -> bool:

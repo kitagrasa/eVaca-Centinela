@@ -1,7 +1,7 @@
 """Tests del HTML que importa Portfolio Performance.
 
 Portados de eVaca-PP. Lo único que cambia por diseño es el nombre: el título y
-el `<h1>` llevan el id opaco de la serie, no el del trader.
+el `<h1>` llevan el id de la serie, no el del trader.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from evaca_monitor.serie import (
 )
 from evaca_monitor.serie_html import render
 
-# Un id con la forma real (12 hex); no es el de nadie.
-ID = "0f1e2d3c4b5a"
+# Un id con la forma real (9 hex + pista de 2); no es el de nadie.
+ID = "0f1e2d3c4-ab"
 
 
 def filas_de_ejemplo() -> list[PriceRow]:
@@ -211,7 +211,7 @@ def test_acaba_en_salto_de_linea() -> None:
 
 
 # ----------------------------------------------------------------------
-# Identidad opaca: el HTML se publica
+# Identidad: el HTML se publica
 # ----------------------------------------------------------------------
 def test_el_titulo_y_el_h1_llevan_el_id_y_no_un_nombre() -> None:
     html = render(ID, filas_de_ejemplo())

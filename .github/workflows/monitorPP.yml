@@ -9,9 +9,9 @@ name: Monitor eVaca-PP
 # (privado), que este workflow clona en .state-repo. En este repositorio no hay
 # lista ninguna: es público.
 #
-# Los ficheros publicados se nombran con un id opaco (serie_id), nunca con el
-# nombre del trader. El mapa id -> usuario -> URL vive SOLO en el repositorio
-# de estado (Mapas.md) y no se imprime en este log.
+# Los ficheros publicados se nombran con un id (serie_id): 9 hex y una pista de
+# 2 caracteres del usuario, nunca el nombre completo. El mapa id -> usuario ->
+# URL vive SOLO en el repositorio de estado (Mapas.md) y no se imprime aquí.
 #
 # NO se ejecuta por sí solo: lo dispara cron-job.org (ver contexto.md). No hace
 # login en eVaca: solo lee un endpoint público.

@@ -1,8 +1,9 @@
 """Tests de la pasada completa de las series.
 
 Portados de eVaca-PP y ampliados con lo que cambia por diseño: el nombre del
-trader nunca sale en los ficheros ni en el log (solo su id opaco), la lista es
-la del monitor y el cliente es `EvacaClient`.
+trader nunca sale entero en los ficheros ni en el log (solo su id, con una
+pista de 2 caracteres), la lista es la del monitor y el cliente es
+`EvacaClient`.
 """
 
 from __future__ import annotations
@@ -15,10 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from evaca_monitor import serie_store
+from evaca_monitor import serie_run, serie_store
 from evaca_monitor.client import EvacaError
 from evaca_monitor.config import Config, SeriesConfig
-from evaca_monitor.serie import serie_id
+from evaca_monitor.serie import serie_id, serie_id_heredado
 from evaca_monitor.serie_run import RunConfig, SerieRun
 
 AHORA = datetime(2026, 11, 2, 0, 30, tzinfo=UTC)
@@ -466,6 +467,86 @@ def test_trader_indicado_que_no_esta_activo_es_error(tmp_path: Path) -> None:
 
     assert codigo == 1
     assert cliente.pedidos == []
+
+
+# ----------------------------------------------------------------------
+# El id con pista migra las series publicadas con el id anterior
+# ----------------------------------------------------------------------
+def test_la_serie_pasa_del_id_anterior_al_nuevo(
+    tmp_path: Path, payload_simple: dict
+) -> None:
+    entorno = entorno_base(tmp_path)
+    ejecutar(entorno, ClienteFalso({"uno": payload_simple, "dos": payload_simple}))
+    nueva = entorno.datos / "series" / f"{ID_UNO}.json"
+    vieja = entorno.datos / "series" / f"{serie_id_heredado('uno')}.json"
+    antes = leer_json(nueva)
+    nueva.rename(vieja)
+
+    ejecutar(entorno, ClienteFalso({"uno": payload_simple, "dos": payload_simple}))
+
+    assert nueva.exists()
+    assert not vieja.exists()
+    despues = leer_json(nueva)
+    assert despues["id"] == ID_UNO
+    # No se vuelve a pedir nada: el histórico y la fecha de stats se conservan.
+    assert despues["fetched_at"] == antes["fetched_at"]
+    assert despues["history"] == antes["history"]
+
+
+def test_si_falla_la_pasada_se_conserva_la_serie_del_id_anterior(
+    tmp_path: Path, payload_simple: dict
+) -> None:
+    entorno = entorno_base(tmp_path)
+    ejecutar(entorno, ClienteFalso({"uno": payload_simple, "dos": payload_simple}))
+    nueva = entorno.datos / "series" / f"{ID_UNO}.json"
+    vieja = entorno.datos / "series" / f"{serie_id_heredado('uno')}.json"
+    nueva.rename(vieja)
+
+    cliente = ClienteFalso(
+        {"uno": EvacaError("el trader no existe"), "dos": payload_simple}
+    )
+    codigo = ejecutar(entorno, cliente, force=True)
+
+    assert codigo == 1
+    assert vieja.exists()
+    assert not nueva.exists()
+
+
+def test_el_aviso_guardado_pasa_al_id_nuevo(
+    tmp_path: Path, payload_simple: dict
+) -> None:
+    entorno = entorno_base(tmp_path)
+    entorno.datos.mkdir()
+    serie_store.save_state(
+        entorno.datos / "state.json",
+        {
+            "results": {},
+            "alerts": {
+                serie_id_heredado("uno"): {"month": "2025-01", "stats_pct": 2.4}
+            },
+        },
+    )
+
+    ejecutar(entorno, ClienteFalso({"uno": payload_simple}), usuarios=["uno"])
+
+    estado = leer_json(entorno.datos / "state.json")
+    assert estado["alerts"] == {ID_UNO: {"month": "2025-01", "stats_pct": 2.4}}
+
+
+def test_dos_usuarios_con_el_mismo_id_avisan_y_no_escriben(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Un choque del hash pararía la pasada: hay que enterarse por Telegram."""
+    monkeypatch.setattr(serie_run, "serie_id", lambda usuario: "000000000-xx")
+    entorno = entorno_base(tmp_path)
+    notificador = NotificadorFalso()
+
+    codigo = ejecutar(entorno, ClienteFalso({}), notifier=notificador)
+
+    assert codigo == 1
+    assert len(notificador.mensajes) == 1
+    assert "000000000-xx" in notificador.mensajes[0]
+    assert not entorno.datos.exists()
 
 
 # ----------------------------------------------------------------------
