@@ -1,46 +1,46 @@
 {
-  "last_run": "2026-12-11T14:20:45+00:00",
+  "last_run": "2026-12-12T15:50:39+00:00",
   "results": {
     "1091ff702-ke": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "d4e932dac-pr": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "3bb27d578-is": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "d11d3198d-gm": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "7fd536b6f-io": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "7b92a5d91-cb": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     },
     "38c0f84bf-gh": {
       "status": "ok",
-      "last_date": "2026-12-10",
+      "last_date": "2026-12-11",
       "error": null
     }
   },
   "alerts": {
     "3bb27d578-is": {
-      "month": "2026-10",
-      "stats_pct": -8.61
+      "month": "2026-11",
+      "stats_pct": -6.14
     }
   }
 }

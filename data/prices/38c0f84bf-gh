@@ -12,17 +12,18 @@
       <tr><th>Date</th><th>Close</th></tr>
     </thead>
     <tbody>
-      <tr data-kind=   "D"   rentab=   "-3.65"   ><td>   2026-12-10   </td><td>   157.4970   </td></tr>
-      <tr data-kind=   "D"   rentab=   "-0.07"   ><td>   2026-12-09   </td><td>   163.4635   </td></tr>
-      <tr data-kind=   "D"   rentab=   "-0.51"   ><td>   2026-12-08   </td><td>   163.5779   </td></tr>
-      <tr data-kind=   "D"   rentab=   "-0.10"   ><td>   2026-12-07   </td><td>   164.4165   </td></tr>
-      <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-12-06   </td><td>   164.5811   </td></tr>
-      <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-12-05   </td><td>   164.5811   </td></tr>
-      <tr data-kind=   "D"   rentab=    "2.04"   ><td>   2026-12-04   </td><td>   164.5811   </td></tr>
-      <tr data-kind=   "D"   rentab=   "-1.50"   ><td>   2026-12-03   </td><td>   161.2908   </td></tr>
-      <tr data-kind=   "D"   rentab=    "2.63"   ><td>   2026-12-02   </td><td>   163.7469   </td></tr>
-      <tr data-kind=   "D"   rentab=   "-0.14"   ><td>   2026-12-01   </td><td>   159.5508   </td></tr>
-      <tr data-kind=   "D"   rentab=    "2.55"   ><td>   2026-11-30   </td><td>   159.7744   </td></tr>
+      <tr data-kind=   "D"   rentab=    "0.17"   ><td>   2026-12-11   </td><td>   157.7485   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-3.65"   ><td>   2026-12-10   </td><td>   157.4808   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-0.07"   ><td>   2026-12-09   </td><td>   163.4466   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-0.51"   ><td>   2026-12-08   </td><td>   163.5611   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-0.10"   ><td>   2026-12-07   </td><td>   164.3995   </td></tr>
+      <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-12-06   </td><td>   164.5641   </td></tr>
+      <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-12-05   </td><td>   164.5641   </td></tr>
+      <tr data-kind=   "D"   rentab=    "2.04"   ><td>   2026-12-04   </td><td>   164.5641   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-1.50"   ><td>   2026-12-03   </td><td>   161.2741   </td></tr>
+      <tr data-kind=   "D"   rentab=    "2.63"   ><td>   2026-12-02   </td><td>   163.7300   </td></tr>
+      <tr data-kind=   "D"   rentab=   "-0.14"   ><td>   2026-12-01   </td><td>   159.5343   </td></tr>
+      <tr data-kind=   "M"   rentab=    "0.61"   ><td>   2026-11-30   </td><td>   159.7579   </td></tr>
       <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-11-29   </td><td>   155.8015   </td></tr>
       <tr data-kind=   "D"   rentab=    "0.00"   ><td>   2026-11-28   </td><td>   155.8015   </td></tr>
       <tr data-kind=   "D"   rentab=    "1.77"   ><td>   2026-11-27   </td><td>   155.8015   </td></tr>
