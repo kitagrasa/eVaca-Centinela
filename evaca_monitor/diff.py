@@ -250,9 +250,9 @@ def netear(changes: list[Change]) -> list[Change]:
 # Cambios por debajo del umbral: no se avisan
 # ---------------------------------------------------------------------- #
 # El peso de un activo (`invested_pct`) ya es un porcentaje del total de la
-# cartera: eVaca publica el `Invested` normalizado a 100. Así que "0,5 puntos"
-# son, por ejemplo, 5,00% -> 5,50%. El aviso solo sale si el peso del activo
-# cambia al menos esos 0,5 puntos (`alerts.min_change_pct` en watchlist.yml).
+# cartera: eVaca publica el `Invested` normalizado a 100. Así que "1 punto"
+# son, por ejemplo, 5,00% -> 6,00%. El aviso solo sale si el peso del activo
+# cambia al menos ese punto (`alerts.min_change_pct` en watchlist.yml).
 #
 # Por qué un umbral:
 #   * eVaca toca las unidades por su cuenta (reajustes del 0,0066% al 0,30%)
@@ -260,39 +260,43 @@ def netear(changes: list[Change]) -> list[Change]:
 #     PARCIAL" con el mismo porcentaje antes y después; el 07/12/2026 un
 #     reajuste del 0,0066% se coló como dos compras (TLT y ETOR) porque cruzó
 #     el escalón de 0,01.
-#   * Una operación por debajo de 0,5 puntos del total de la cartera no se
-#     puede copiar de forma útil: en una cartera de 140 activos, 0,5 puntos es
-#     casi el 70% de una posición media.
+#   * Una operación por debajo de 1 punto del total de la cartera no se
+#     puede copiar de forma útil: en una cartera de 140 activos, 1 punto es
+#     más que una posición media entera (100 / 140 = 0,71 puntos).
 #
 # El umbral vale igual para compras y ventas, y se mide como |después - antes|.
-# Un cambio de 0,4999 no avisa; uno de 0,5, sí.
+# Un cambio de 0,9999 no avisa; uno de 1,0, sí.
+#
+# También vale para las compras de activos nuevos y las ventas totales: un
+# activo nuevo se mide por el peso que tiene al entrar (0 -> peso actual) y uno
+# que desaparece por el que tenía en la foto anterior (peso -> 0). Si ese peso
+# no llega al umbral, no se avisa; la foto se guarda igual.
 #
 # IMPORTANTE: este filtro se aplica DESPUÉS de `split_adjustment`, nunca antes.
 # Los cambios diminutos son justo la prueba de que el movimiento es un ajuste
 # proporcional de toda la cartera; si se quitan primero, el detector de ajustes
 # solo ve los que quedan, pierde el factor común y anuncia el resto como
 # operaciones (fue el fallo del 07/12/2026).
-#
-# Los activos nuevos y los que desaparecen no se filtran nunca: que aparezca o
-# desaparezca un activo siempre es una operación, aunque pese menos de 0,5.
 
 # Umbral por defecto, en puntos de peso de la cartera. Se puede cambiar en
 # watchlist.yml (`alerts.min_change_pct`).
-CAMBIO_MINIMO_POR_DEFECTO = 0.5
+CAMBIO_MINIMO_POR_DEFECTO = 1.0
 
 # Margen para comparar: el peso se guarda con 4 decimales y restar dos pesos en
-# coma flotante puede dar 0,4999999999999999 cuando la diferencia real es 0,5.
+# coma flotante puede dar 0,9999999999999999 cuando la diferencia real es 1,0.
 TOLERANCIA_UMBRAL = 1e-9
 
 
 def _variacion_peso(change: Change) -> Optional[float]:
-    """Cuánto se mueve el peso del activo, en puntos (0,5 = medio punto).
+    """Cuánto se mueve el peso del activo, en puntos (1,0 = un punto).
 
-    Negativo si baja. `None` si el activo aparece o desaparece: esos cambios no
-    se miden con este umbral (se avisan siempre).
+    Negativo si baja. Un activo que aparece mide lo que gana su peso (de 0 al
+    peso actual); uno que desaparece, lo que pierde (de su peso anterior a 0).
     """
-    if change.before is None or change.after is None:
-        return None
+    if change.before is None:
+        return change.after.invested_pct if change.after is not None else None
+    if change.after is None:
+        return -change.before.invested_pct
     return change.after.invested_pct - change.before.invested_pct
 
 
@@ -301,8 +305,8 @@ def es_cambio_pequeno(
 ) -> bool:
     """¿El cambio no llega al umbral y no hay que avisarlo?
 
-    Da igual que sea compra o venta. Los activos nuevos y los que desaparecen
-    nunca son "pequeños": que aparezca o desaparezca un activo siempre se avisa.
+    Da igual que sea compra o venta, y también vale para los activos nuevos y
+    los que desaparecen: se mide el peso que ganan o pierden.
     """
     variacion = _variacion_peso(change)
     if variacion is None:
@@ -316,7 +320,8 @@ def quitar_cambios_pequenos(
     """Quita los cambios que no llegan al umbral de aviso.
 
     Se llama **después** de `split_adjustment` y **antes** del histórico (ver el
-    comentario). Los activos nuevos y los que desaparecen no se tocan.
+    comentario). También quita las compras de activos nuevos y las ventas
+    totales cuyo peso no llega al umbral.
     """
     return [
         change
@@ -451,5 +456,3 @@ def split_adjustment(
     ajustadas = {id(change) for change, _ in dentro}
     operaciones = [change for change in changes if id(change) not in ajustadas]
     return operaciones, Adjustment(factor=factor, positions=len(dentro))
-
-

@@ -694,21 +694,21 @@ def test_una_compra_de_milesimas_no_se_avisa():
     assert quitar_cambios_pequenos(cambios) == []
 
 
-def test_una_compra_de_medio_punto_se_avisa():
-    """El umbral es 0,5 puntos de peso: justo el límite ya avisa."""
+def test_una_compra_de_un_punto_se_avisa():
+    """El umbral es 1 punto de peso: justo el límite ya avisa."""
     cambios = netos(
         snap(total(1002, 11.0, pct=11.0)),
-        snap(total(1002, 11.5, pct=11.5)),
+        snap(total(1002, 12.0, pct=12.0)),
     )
 
     assert not es_cambio_pequeno(cambios[0])
     assert quitar_cambios_pequenos(cambios) == cambios
 
 
-def test_justo_por_debajo_del_medio_punto_no_se_avisa():
+def test_justo_por_debajo_del_punto_no_se_avisa():
     cambios = netos(
         snap(total(1002, 11.0, pct=11.0)),
-        snap(total(1002, 11.4999, pct=11.4999)),
+        snap(total(1002, 11.9999, pct=11.9999)),
     )
 
     assert es_cambio_pequeno(cambios[0])
@@ -716,10 +716,10 @@ def test_justo_por_debajo_del_medio_punto_no_se_avisa():
 
 
 def test_el_umbral_no_distingue_compra_de_venta():
-    """Una bajada de 0,5 puntos se avisa igual que una subida."""
+    """Una bajada de 1 punto se avisa igual que una subida."""
     cambios = netos(
         snap(total(1002, 11.0, pct=11.0)),
-        snap(total(1002, 10.5, pct=10.5)),
+        snap(total(1002, 10.0, pct=10.0)),
     )
 
     assert [c.kind for c in cambios] == ["reduced"]
@@ -727,11 +727,11 @@ def test_el_umbral_no_distingue_compra_de_venta():
     assert quitar_cambios_pequenos(cambios) == cambios
 
 
-def test_una_bajada_que_llega_al_umbral_sigue_pasando_al_historico():
-    """Por encima del umbral no se toca aquí: decide `historial.arbitrar`."""
+def test_una_bajada_que_supera_el_umbral_no_se_toca_en_el_filtro():
+    """Una bajada que supera el umbral sigue adelante; aquí solo se filtra."""
     cambios = netos(
         snap(total(1002, 11.0432, pct=11.0432)),
-        snap(total(1002, 10.5, pct=10.5)),
+        snap(total(1002, 10.0, pct=10.0)),
     )
 
     assert [c.kind for c in cambios] == ["reduced"]
@@ -739,22 +739,43 @@ def test_una_bajada_que_llega_al_umbral_sigue_pasando_al_historico():
     assert quitar_cambios_pequenos(cambios) == cambios
 
 
-def test_un_activo_nuevo_o_que_desaparece_nunca_se_filtra():
-    """Que aparezca o desaparezca un activo es una operación, pese el que pese."""
-    nuevo = netos(snap(), snap(total(1002, 0.001, pct=0.001)))
-    fuera = netos(snap(total(1002, 0.001, pct=0.001)), snap())
+def test_un_activo_nuevo_o_que_desaparece_se_mide_por_su_peso():
+    """También se filtran: pesan lo que entran (0 -> peso) o lo que tenían
+    (peso -> 0)."""
+    nuevo_pequeno = netos(snap(), snap(total(1002, 0.999, pct=0.999)))
+    nuevo_justo = netos(snap(), snap(total(1002, 1.0, pct=1.0)))
+    fuera_pequeno = netos(snap(total(1002, 0.999, pct=0.999)), snap())
+    fuera_justo = netos(snap(total(1002, 1.0, pct=1.0)), snap())
 
-    assert [c.kind for c in nuevo] == ["opened"]
-    assert [c.kind for c in fuera] == ["closed"]
-    assert quitar_cambios_pequenos(nuevo) == nuevo
-    assert quitar_cambios_pequenos(fuera) == fuera
+    assert [c.kind for c in nuevo_pequeno] == ["opened"]
+    assert quitar_cambios_pequenos(nuevo_pequeno) == []
+    assert [c.kind for c in fuera_pequeno] == ["closed"]
+    assert quitar_cambios_pequenos(fuera_pequeno) == []
+    assert quitar_cambios_pequenos(nuevo_justo) == nuevo_justo
+    assert quitar_cambios_pequenos(fuera_justo) == fuera_justo
+
+
+def test_el_aviso_de_ejemplo_no_se_envia_con_un_punto():
+    """NKE 0,29% y VXX 0,35% nuevos y TMF +0,74 puntos: todo por debajo."""
+    cambios = []
+    for iid, peso in ((1002, 0.29), (1003, 0.35)):
+        cambios.extend(netos(snap(), snap(total(iid, peso, pct=peso))))
+    cambios.extend(
+        netos(
+            snap(total(1004, 4.71, pct=4.71)),
+            snap(total(1004, 5.45, pct=5.45)),
+        )
+    )
+
+    assert [c.kind for c in cambios] == ["opened", "opened", "increased"]
+    assert quitar_cambios_pequenos(cambios) == []
 
 
 def test_los_cambios_pequenos_y_los_grandes_conviven():
     """Se quita el pequeño y se queda el de verdad: una pasada, dos activos."""
     cambios = netos(
         snap(total(1002, 11.0432, pct=11.0432), total(1003, 5.0, pct=5.0)),
-        snap(total(1002, 11.0435, pct=11.0435), total(1003, 5.5, pct=5.5)),
+        snap(total(1002, 11.0435, pct=11.0435), total(1003, 6.0, pct=6.0)),
     )
 
     assert [c.instrument_id for c in cambios] == [1002, 1003]
@@ -766,7 +787,7 @@ def test_una_subida_de_milesimas_que_cambia_el_decimal_tampoco_se_avisa():
 
     La subida cruzó el escalón de 0,01 (16,78% → 16,79%) y salió como COMPRA
     PARCIAL: era el reajuste de eVaca, no una compra. Ahora la caza el umbral
-    de 0,5 puntos.
+    de 1 punto.
     """
     cambios = netos(
         snap(total(3020, 16.784363, pct=16.784363)),
@@ -780,15 +801,15 @@ def test_una_subida_de_milesimas_que_cambia_el_decimal_tampoco_se_avisa():
 
 
 def test_el_umbral_se_puede_cambiar():
-    """`alerts.min_change_pct`: con 1 punto, 0,5 puntos ya no avisa."""
+    """`alerts.min_change_pct`: con 2 puntos, 1 punto ya no avisa."""
     cambios = netos(
         snap(total(1002, 11.0, pct=11.0)),
-        snap(total(1002, 11.5, pct=11.5)),
+        snap(total(1002, 12.0, pct=12.0)),
     )
 
     assert not es_cambio_pequeno(cambios[0])
-    assert es_cambio_pequeno(cambios[0], umbral=1.0)
-    assert quitar_cambios_pequenos(cambios, umbral=1.0) == []
+    assert es_cambio_pequeno(cambios[0], umbral=2.0)
+    assert quitar_cambios_pequenos(cambios, umbral=2.0) == []
 
 
 def test_una_compra_normal_queda_muy_por_encima_del_umbral():
@@ -800,4 +821,3 @@ def test_una_compra_normal_queda_muy_por_encima_del_umbral():
 
     assert not es_cambio_pequeno(cambios[0])
     assert quitar_cambios_pequenos(cambios) == cambios
-

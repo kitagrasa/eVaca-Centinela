@@ -90,8 +90,8 @@ class AlertsConfig:
     notify_on_error: bool = True
     error_cooldown_minutes: int = 180
     # Diferencia mínima de peso (puntos de cartera) para avisar de una compra o
-    # venta: con 0,5, un activo tiene que pasar de 5,00% a 5,50% o más.
-    min_change_pct: float = 0.5
+    # venta: con 1,0, un activo tiene que pasar de 5,00% a 6,00% o más.
+    min_change_pct: float = 1.0
 
 
 @dataclass
@@ -210,7 +210,7 @@ def load_config(
 
     # Umbral de aviso: puntos de peso de la cartera. Un valor negativo dejaría
     # el filtro al revés (avisaría de todo), así que se rechaza al cargar.
-    min_change_pct = float(alerts_raw.get("min_change_pct", 0.5))
+    min_change_pct = float(alerts_raw.get("min_change_pct", 1.0))
     if min_change_pct < 0:
         raise ValueError(
             f"alerts.min_change_pct no puede ser negativo: {min_change_pct}"

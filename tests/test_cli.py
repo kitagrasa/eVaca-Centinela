@@ -140,7 +140,7 @@ def test_ajustes_tecnicos_del_yaml(tmp_path):
     assert config.http.max_retries == 7
     assert config.alerts.notify_on_baseline is False
     assert config.alerts.error_cooldown_minutes == 180
-    assert config.alerts.min_change_pct == 0.5
+    assert config.alerts.min_change_pct == 1.0
 
 
 def test_el_umbral_de_aviso_se_lee_del_yaml(tmp_path):

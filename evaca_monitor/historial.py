@@ -11,11 +11,12 @@ deja ningún apunte, y una venta de verdad sí (el 20/10/2026, con 36 posiciones
 recortadas, el histórico tenía un solo cierre: el de Gulf Keystone).
 
 Ojo con el orden: lo que llega aquí ya viene filtrado. `diff.quitar_cambios_pequenos`
-ha descartado antes los movimientos que no llegan al umbral de aviso (0,5 puntos
+ha descartado antes los movimientos que no llegan al umbral de aviso (1 punto
 de peso por defecto), así que este árbitro solo decide sobre las bajadas que
-llegan a ese umbral y, a la vez, son menores del 1% del activo; eso solo pasa en
-activos que pesan más de la mitad de la cartera. Las de más del 1% se avisan
-siempre.
+llegan a ese umbral y, a la vez, son menores del 1% del activo. Con el umbral
+actual de 1 punto eso exigiría un activo que pesara más del 100% de la cartera,
+así que en la práctica no hay candidatas; si se baja `alerts.min_change_pct`,
+vuelve a actuar. Las de más del 1% se avisan siempre.
 
 Cómo se usa aquí: **no se toca lo que el detector de ajustes ya explica**. Solo
 se llama a este módulo con las bajadas que han quedado sueltas, y para cada una

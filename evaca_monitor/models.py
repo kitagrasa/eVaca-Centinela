@@ -19,7 +19,7 @@ from . import destino
 UNITS_DECIMALS = 8
 
 # Cuántos decimales se enseñan del peso en el mensaje. Ya no decide por sí solo
-# si un cambio se avisa: lo corta `diff.CAMBIO_MINIMO_POR_DEFECTO` (0,5 puntos
+# si un cambio se avisa: lo corta `diff.CAMBIO_MINIMO_POR_DEFECTO` (1 punto
 # de peso de la cartera, configurable en watchlist.yml). Ver
 # `diff.quitar_cambios_pequenos` (se aplica después del detector de ajustes).
 PESO_DECIMALES = 2
@@ -340,4 +340,3 @@ class Adjustment:
     def percentage(self) -> float:
         """La variación en %, sin signo, para el mensaje (0,30)."""
         return abs(1.0 - self.factor) * 100.0
-

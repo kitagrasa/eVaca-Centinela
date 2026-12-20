@@ -177,7 +177,7 @@ def test_el_aviso_lleva_el_usuario_de_la_watchlist_no_el_nombre_real(tmp_path):
     avisos.clear()
     cartera = {
         "AggregatedPositions": [
-            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 2.0}
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 3.0}
         ]
     }
     client = EvacaClient(delay=0.0, session=FakeSession(cartera=cartera))
@@ -294,11 +294,11 @@ def test_tras_migrar_el_estado_ya_compara_posiciones(tmp_path):
     state, _ = estado_antiguo(tmp_path, unidades_previas=1.0, unidades_ahora=0.4)
 
     escenario = {
-        "cartera": [{"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.2}],
+        "cartera": [{"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.5}],
         "posiciones": {
             1002: [
                 {"PositionID": 701039100, "IsBuy": True, "Amount": 0.4},
-                {"PositionID": 701039999, "IsBuy": True, "Amount": 0.8},
+                {"PositionID": 701039999, "IsBuy": True, "Amount": 1.1},
             ]
         },
     }
@@ -426,13 +426,13 @@ def _cartera_con(factor: float = 1.0, *, compra_nueva: bool = False):
     """Seis instrumentos con una posición cada uno, todas al mismo factor.
 
     En el modo cartera el total de un largo es su `Invested`, así que la compra
-    nueva también suma ahí (no en una posición suelta). La compra nueva suma un
-    punto entero para que pase el umbral de aviso (0,5 puntos).
+    nueva también suma ahí (no en una posición suelta). La compra nueva suma dos
+    puntos para que, aun con el ajuste, pase el umbral de aviso (1 punto).
     """
     cartera = []
     posiciones = {}
     for iid in (1002, 1003, 1004, 1005, 1006, 1007):
-        invertido = factor + (1.0 if compra_nueva and iid == 1002 else 0.0)
+        invertido = factor + (2.0 if compra_nueva and iid == 1002 else 0.0)
         cartera.append({"InstrumentID": iid, "Direction": "Buy", "Invested": invertido})
         posiciones[iid] = [{"PositionID": iid * 10, "IsBuy": True, "Amount": invertido}]
     return {"AggregatedPositions": cartera}, posiciones
@@ -507,12 +507,14 @@ def test_un_ajuste_con_una_compra_real_avisa_solo_la_compra(tmp_path):
 # que diga `unidades`, así se puede simular un recorte DESIGUAL (el que el
 # detector de ajustes no puede cazar) sin tocar el caso del ajuste uniforme.
 ACTIVOS_ARBITRO = (1002, 1003, 1004, 1005, 1006)
-# Un activo pesa más de la mitad de la cartera: solo así una bajada puede llegar
-# al umbral de aviso (0,5 puntos) y seguir siendo "pequeña" (<1% del activo)
-# para el árbitro del histórico.
+# Estas pruebas del árbitro usan a propósito un umbral de aviso de 0,5 puntos:
+# con el actual de 1 punto, una bajada que llegue al umbral ya es >=1% del
+# activo y el histórico no puede descartarla. Con 0,5, un activo que pese más
+# de la mitad de la cartera puede llegar al umbral y seguir siendo "pequeño".
 UNA = {1002: 60.0, 1003: 10.0, 1004: 10.0, 1005: 10.0, 1006: 10.0}
 # Del 0,1% al 0,9%: cada activo una cosa distinta, así que no hay ajuste. Solo
-# 1002 mueve 0,54 puntos; el resto se queda por debajo del umbral.
+# 1002 mueve 0,54 puntos; el resto se queda por debajo del umbral de 0,5 de
+# estas pruebas.
 RECORTE_DESIGUAL = {1002: 59.46, 1003: 9.99, 1004: 9.97, 1005: 9.95, 1006: 9.93}
 
 
@@ -530,7 +532,9 @@ def _cartera_arbitro(unidades):
     return _cartera_de({iid: unidades[iid] for iid in ACTIVOS_ARBITRO})
 
 
-def _pasada_arbitro(state, avisos, unidades, *, cierres=None, falla=None):
+def _pasada_arbitro(
+    state, avisos, unidades, *, cierres=None, falla=None, umbral: float = 1.0
+):
     cartera, posiciones = _cartera_arbitro(unidades)
     session = FakeSession(
         cartera=cartera,
@@ -539,7 +543,9 @@ def _pasada_arbitro(state, avisos, unidades, *, cierres=None, falla=None):
         historico_falla=falla,
     )
     client = EvacaClient(delay=0.0, session=session)
-    reporte = Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])[0]
+    reporte = Monitor(
+        client, state, notify=avisos.append, min_change_pct=umbral
+    ).run(["UsuarioEjemplo"])[0]
     client.close()
     return reporte, session
 
@@ -548,16 +554,18 @@ def test_un_recorte_desigual_lo_resuelve_el_historico(tmp_path):
     """Lo que el detector de ajustes no puede cazar lo caza el histórico.
 
     Cinco recortes de tamaños distintos (0,1% ... 0,9%): la heurística no puede
-    llamarlo ajuste. Los cuatro pequeños ni llegan al umbral de 0,5 puntos; el
-    de 1002 (0,54 puntos y 0,9% de su posición) sí llega, y el histórico dice
-    que no ha cerrado nada, así que no es una venta.
+    llamarlo ajuste. Con el umbral de 0,5 configurado en esta prueba, los cuatro
+    pequeños no llegan; el de 1002 (0,54 puntos y 0,9% de su posición) sí llega,
+    y el histórico dice que no ha cerrado nada, así que no es una venta.
     """
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
     _pasada_arbitro(state, avisos, UNA)  # línea base
     avisos.clear()
 
-    reporte, session = _pasada_arbitro(state, avisos, RECORTE_DESIGUAL)
+    reporte, session = _pasada_arbitro(
+        state, avisos, RECORTE_DESIGUAL, umbral=0.5
+    )
 
     assert session.historico_llamadas == 1, "el histórico se pide una sola vez"
     assert reporte.closes == {}
@@ -567,18 +575,20 @@ def test_un_recorte_desigual_lo_resuelve_el_historico(tmp_path):
 
 
 def test_si_el_historico_no_contesta_se_decide_como_antes(tmp_path):
-    """El histórico no puede tumbar una pasada: la bajada que llega al umbral
-    se avisa, y el resto se queda por debajo del umbral."""
+    """El histórico no puede tumbar una pasada: con el umbral de 0,5 de esta
+    prueba, la bajada que llega al umbral se avisa y el resto se queda fuera."""
     state = State(path=tmp_path / "state.json")
     avisos: list[str] = []
     _pasada_arbitro(state, avisos, UNA)
     avisos.clear()
 
-    reporte, session = _pasada_arbitro(state, avisos, RECORTE_DESIGUAL, falla="caido")
+    reporte, session = _pasada_arbitro(
+        state, avisos, RECORTE_DESIGUAL, falla="caido", umbral=0.5
+    )
 
     assert session.historico_llamadas == 1
     assert reporte.closes is None
-    assert len(reporte.changes) == 1, "solo 1002 mueve más de 0,5 puntos"
+    assert len(reporte.changes) == 1, "con 0,5 de umbral, solo 1002 lo supera"
     assert len(avisos) == 1
     assert "VENTA PARCIAL" in avisos[0]
 
@@ -590,7 +600,7 @@ def test_si_el_historico_esta_bloqueado_tampoco_rompe_la_pasada(tmp_path):
     avisos.clear()
 
     reporte, session = _pasada_arbitro(
-        state, avisos, RECORTE_DESIGUAL, falla="bloqueado"
+        state, avisos, RECORTE_DESIGUAL, falla="bloqueado", umbral=0.5
     )
 
     assert session.historico_llamadas == 1
@@ -610,6 +620,7 @@ def test_un_cierre_en_el_historico_respalda_la_bajada(tmp_path):
         avisos,
         RECORTE_DESIGUAL,
         cierres=[{"InstrumentID": 1002, "TotalNumberOfPositions": 1}],
+        umbral=0.5,
     )
 
     assert reporte.closes == {1002: 1}
@@ -629,7 +640,7 @@ def test_una_pasada_de_compras_no_pide_el_historico(tmp_path):
     avisos.clear()
 
     reporte, session = _pasada_arbitro(
-        state, avisos, {**UNA, 1002: 60.5}, cierres=[]
+        state, avisos, {**UNA, 1002: 62.0}, cierres=[]
     )
 
     assert session.historico_llamadas == 0
@@ -715,12 +726,12 @@ def test_una_compra_que_se_ve_si_manda_mensaje(tmp_path):
     _pasada_arbitro(state, avisos, GRANDE)
     avisos.clear()
 
-    reporte, _ = _pasada_arbitro(state, avisos, {**GRANDE, 1002: 11.5})
+    reporte, _ = _pasada_arbitro(state, avisos, {**GRANDE, 1002: 12.0})
 
     assert len(reporte.changes) == 1
     assert len(avisos) == 1
     assert "COMPRA PARCIAL" in avisos[0]
-    assert "11,00% → 11,50%" in avisos[0]
+    assert "11,00% → 12,00%" in avisos[0]
 
 
 def test_una_subida_proporcional_de_toda_la_cartera_no_avisa(tmp_path):
@@ -790,7 +801,7 @@ def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
 
     factor = 1.0000655
     despues = {iid: unidades * factor for iid, unidades in antes.items()}
-    despues[1004] = 1.0  # compra real (más que triplica la posición)
+    despues[1004] = 1.5  # compra real (más que quintuplica la posición)
     reporte, _ = _pasada_con(state, avisos, despues, cierres=[])
 
     assert reporte.adjustment is not None
@@ -799,6 +810,46 @@ def test_el_ajuste_pequeno_se_ve_antes_que_los_cambios_de_redondeo(tmp_path):
     assert len(avisos) == 1
     assert "COMPRA PARCIAL" in avisos[0]
     assert "16,78%" not in avisos[0], avisos[0]
+
+
+def test_el_ejemplo_con_activos_nuevos_y_compra_parcial_no_avisa(tmp_path):
+    """Con el umbral de 1 punto no sale el aviso de NKE, VXX ni TMF.
+
+    NKE entra con 0,29%, VXX con 0,35% y TMF sube de 4,71% a 5,45% (+0,74
+    puntos): los tres cambios se quedan por debajo del umbral.
+    """
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    _pasada_con(state, avisos, {1004: 4.71})  # línea base
+    avisos.clear()
+
+    reporte, _ = _pasada_con(
+        state, avisos, {1002: 0.29, 1003: 0.35, 1004: 5.45}
+    )
+
+    assert reporte.changes == []
+    assert reporte.adjustment is None
+    assert avisos == []
+    # La foto nueva se guarda: los activos nuevos no se vuelven a evaluar.
+    guardados = state.user("usuarioejemplo").assets
+    assert {"1002:Buy", "1003:Buy", "1004:Buy"} <= set(guardados)
+
+
+def test_una_venta_total_solo_avisa_si_su_peso_llega_a_un_punto(tmp_path):
+    """Vender del todo un 0,6% no avisa; vender del todo un 1,0%, sí."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    _pasada_con(state, avisos, {1002: 0.6, 1004: 1.0})  # línea base
+    avisos.clear()
+
+    reporte, _ = _pasada_con(state, avisos, {})
+
+    assert [c.kind for c in reporte.changes] == ["closed"]
+    assert [c.instrument_id for c in reporte.changes] == [1004]
+    assert len(avisos) == 1
+    assert "VENTA" in avisos[0]
+    assert "1002:Buy" not in state.user("usuarioejemplo").assets
+    assert "1004:Buy" not in state.user("usuarioejemplo").assets
 
 
 def test_una_bajada_de_milesimas_no_se_avisa_ni_con_cierres(tmp_path):
@@ -829,7 +880,9 @@ def test_la_marca_de_agua_se_guarda_y_es_la_que_se_usa(tmp_path):
     assert primero is not None
 
     avisos.clear()
-    _, session = _pasada_arbitro(state, avisos, RECORTE_DESIGUAL)
+    _, session = _pasada_arbitro(
+        state, avisos, RECORTE_DESIGUAL, umbral=0.5
+    )
 
     assert session.historico_params[0]["startTime"] == primero
     segundo = state.user("usuarioejemplo").history_since
@@ -844,7 +897,9 @@ def test_un_estado_sin_marca_de_agua_no_se_calla_nada(tmp_path):
     state.user("usuarioejemplo").history_since = None  # como un estado viejo
     avisos.clear()
 
-    reporte, session = _pasada_arbitro(state, avisos, RECORTE_DESIGUAL)
+    reporte, session = _pasada_arbitro(
+        state, avisos, RECORTE_DESIGUAL, umbral=0.5
+    )
 
     assert session.historico_llamadas == 0
     assert len(reporte.changes) == 1
@@ -968,4 +1023,3 @@ def test_el_canario_va_mirando_todos_los_activos(tmp_path):
 
     vistos = [iid for iid, sin_cache in session.llamadas_posiciones if not sin_cache]
     assert sorted(vistos) == sorted(ACTIVOS_ARBITRO), "uno por pasada, sin repetir"
-

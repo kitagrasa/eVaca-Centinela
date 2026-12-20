@@ -253,9 +253,10 @@ class Monitor:
                 total_assets=len(previous.instrument_ids),
             )
             # Ya sin el ajuste, fuera los cambios que no llegan al umbral de
-            # aviso (`alerts.min_change_pct`, 0,5 puntos de peso por defecto),
-            # sea subida o bajada. Se guarda igualmente la foto nueva, así que
-            # no se repiten en la pasada siguiente.
+            # aviso (`alerts.min_change_pct`, 1 punto de peso por defecto),
+            # sea subida o bajada; también los activos nuevos y los que
+            # desaparecen si su peso no llega. Se guarda igualmente la foto
+            # nueva, así que no se repiten en la pasada siguiente.
             pequenos = [
                 change
                 for change in changes
@@ -277,8 +278,9 @@ class Monitor:
                     ),
                 )
             # El histórico solo hace falta para arbitrar una bajada pequeña
-            # (<1% del activo): es lo único que puede descartar. Sin candidatas
-            # no se pide, y la mayoría de las pasadas no tienen ninguna.
+            # (<1% del activo): es lo único que puede descartar. Con el umbral
+            # de 1 punto y la cartera normalizada a 100 no suele haber
+            # candidatas; si se baja el umbral, se pedirá aquí.
             if any(es_pequena(change) for change in changes):
                 closes = self._historico(user, previous_state.history_since)
                 if closes is not None:

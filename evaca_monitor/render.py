@@ -160,7 +160,7 @@ def _weight_line(change: Change) -> str:
 def _weight_pair(antes: float, ahora: float) -> str:
     """«16,67% → 17,80%», con los decimales que hagan falta para distinguirlos.
 
-    Los cambios por debajo del umbral de aviso (0,5 puntos de peso por defecto)
+    Los cambios por debajo del umbral de aviso (1 punto de peso por defecto)
     no llegan aquí: el monitor los descarta antes con
     `diff.quitar_cambios_pequenos`. Si aun así los dos pesos se leen igual a
     dos decimales, se enseñan tres o cuatro antes que repetir el mismo número
