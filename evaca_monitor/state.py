@@ -2,7 +2,8 @@
 
 `state/state.json` guarda **solo lo imprescindible** para detectar operaciones:
 por cada activo, sus posiciones abiertas (identificador y unidades), su
-dirección (largo/corto) y su peso como contexto. El identificador de cada
+dirección (largo/corto) y sus pesos como contexto (`invested_pct` para el
+umbral y `value_pct` para enseñar el de mercado). El identificador de cada
 posición es lo que permite distinguir una compra nueva de una compra parcial.
 No guarda fechas de las operaciones, ni precios, ni ganancias: solo
 `history_since`, la marca de agua de hasta dónde se ha mirado el histórico de

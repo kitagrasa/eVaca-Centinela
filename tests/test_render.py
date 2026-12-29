@@ -28,7 +28,16 @@ USER = EvacaUser(
 LABELS = {1002: "Alphabet (GOOG)", 6: "EUR/USD"}
 
 
-def asset(instrument_id, units, *, direction="Buy", pct=1.0, position_id=None, extra=None):
+def asset(
+    instrument_id,
+    units,
+    *,
+    direction="Buy",
+    pct=1.0,
+    value=None,
+    position_id=None,
+    extra=None,
+):
     principal = position_id if position_id is not None else instrument_id
     positions = {principal: Position(principal, units)}
     for otro_id, otras_unidades in (extra or {}).items():
@@ -38,6 +47,7 @@ def asset(instrument_id, units, *, direction="Buy", pct=1.0, position_id=None, e
         direction=direction,
         positions=positions,
         invested_pct=pct,
+        value_pct=pct if value is None else value,
     )
 
 
@@ -336,6 +346,70 @@ def test_el_mensaje_no_lleva_cierra_todo_el_activo():
     changes = diff_snapshots(snap(asset(1002, 1.0)), snap())
     texto = render_user_changes(USER, changes, instrument_labels=LABELS)
     assert "cierra todo el activo" not in texto
+
+
+def test_el_aviso_usa_el_peso_de_value_y_no_el_de_invested():
+    """El porcentaje del aviso sale de `Value` (valor de mercado)."""
+    changes = diff_snapshots(
+        snap(asset(1002, 1.0, pct=5.97, value=6.50)),
+        snap(asset(1002, 0.5, pct=3.35, value=3.20)),
+    )
+    texto = solo(changes)
+    assert "6,50% → 3,20%" in texto
+    assert "5,97%" not in texto
+    assert "3,35%" not in texto
+
+
+def test_una_compra_nueva_ensena_el_peso_de_value():
+    changes = diff_snapshots(
+        snap(), snap(asset(1002, 0.6, pct=18.29, value=21.15))
+    )
+    texto = solo(changes)
+    assert "21,15%" in texto
+    assert "18,29%" not in texto
+
+
+def test_una_venta_total_ensena_el_peso_de_value_anterior():
+    changes = diff_snapshots(snap(asset(1002, 1.0, pct=1.61, value=2.05)), snap())
+    texto = solo(changes)
+    assert "2,05%" in texto
+    assert "1,61%" not in texto
+
+
+def test_un_estado_antiguo_sin_value_ensena_solo_el_peso_actual():
+    """Primera pasada tras actualizar: el estado viejo no guardaba `value_pct`.
+
+    No se mezcla el `Invested` antiguo con el `Value` nuevo: la parcial enseña
+    solo el peso actual y la venta total se queda sin línea de peso.
+    """
+    before = Asset(
+        instrument_id=1002,
+        direction="Buy",
+        positions={1002: Position(1002, 1.0)},
+        invested_pct=5.97,
+    )
+    after = asset(1002, 0.5, pct=3.35, value=3.20)
+    texto = solo(diff_snapshots(snap(before), snap(after)))
+    assert "3,20%" in texto
+    assert "5,97%" not in texto
+    assert "→" not in texto
+
+    venta = solo(diff_snapshots(snap(before), snap()))
+    assert "<b>VENTA</b>" in venta
+    assert "\n" not in venta
+
+
+def test_la_linea_base_usa_el_peso_de_value():
+    from evaca_monitor.render import render_baseline
+
+    texto = render_baseline(
+        USER,
+        snap(asset(1002, 1.0, pct=18.29, value=21.15)),
+        instrument_labels=LABELS,
+        timestamp="01/01/2026 00:00",
+    )
+    assert "21,15%" in texto
+    assert "18,29%" not in texto
 
 
 def test_troceado_de_mensajes_largos():

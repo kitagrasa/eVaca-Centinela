@@ -450,13 +450,15 @@ class Monitor:
         )
 
     def fetch_snapshot(self, user: EvacaUser) -> Snapshot:
-        """Lee la cartera y resume cada activo en (unidades totales, lado, peso).
+        """Lee la cartera y resume cada activo en (unidades, lado, pesos).
 
         En los **largos** basta con el `Invested` de la cartera, que es
         exactamente la suma de unidades de las posiciones: una sola petición
         para toda la cartera, sin pedir las posiciones activo a activo. En los
         **cortos** no está comprobado que `Invested` sea la suma de unidades, así
         que se siguen leyendo las posiciones (una petición por activo en corto).
+        De cada fila se guardan los dos pesos: `Invested` (para el umbral de
+        aviso, no se mueve con el mercado) y `Value` (el que se enseña).
         """
         cid = user.real_cid
         portfolio = self.client.get_portfolio(cid)
@@ -472,6 +474,7 @@ class Monitor:
 
             direction = str(row.get("Direction") or "Buy")
             invested_pct = float(row.get("Invested") or 0.0)
+            value_pct = float(row.get("Value") or 0.0)
             key = f"{instrument_id}:{direction}"
             corto = direction.strip().lower() == "sell"
 
@@ -491,6 +494,7 @@ class Monitor:
                     positions=posiciones,
                     invested_pct=invested_pct,
                     total=total,
+                    value_pct=value_pct,
                 )
             else:
                 # Caso raro: dos filas del mismo activo y lado. Se juntan.
@@ -508,6 +512,7 @@ class Monitor:
                     positions=juntas,
                     invested_pct=anteriores.invested_pct + invested_pct,
                     total=anteriores.units + (total if total is not None else 0.0),
+                    value_pct=(anteriores.value_pct or 0.0) + value_pct,
                 )
 
             self._ensure_instrument(instrument_id)

@@ -280,7 +280,7 @@ class _ClienteFalso:
     def get_portfolio(self, _cid):
         return {
             "AggregatedPositions": [
-                {"InstrumentID": 100, "Direction": "Buy", "Invested": 20.0}
+                {"InstrumentID": 100, "Direction": "Buy", "Invested": 20.0, "Value": 20.0}
             ]
         }
 

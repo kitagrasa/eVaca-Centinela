@@ -37,6 +37,7 @@ def asset(instrument_id: int, units: float, *, direction: str = "Buy") -> Asset:
         direction=direction,
         positions={instrument_id: Position(instrument_id, units)},
         invested_pct=1.0,
+        value_pct=1.5,
     )
 
 
@@ -82,6 +83,8 @@ def test_roundtrip(tmp_path):
     assert recuperado is not None
     assert recuperado.assets["1002:Buy"].units == 11.417114
     assert recuperado.assets["1002:Buy"].positions[1002].units == 11.417114
+    assert recuperado.assets["1002:Buy"].invested_pct == 1.0
+    assert recuperado.assets["1002:Buy"].value_pct == 1.5
     assert recuperado.assets["6:Sell"].is_short is True
     assert recuperado.baseline_sent is True
     assert recuperado.needs_positions_baseline is False
@@ -130,6 +133,8 @@ def test_un_estado_antiguo_no_se_compara_hasta_tener_posiciones(tmp_path):
     # activo (sin inventarse posiciones).
     assert heredado.assets["1002:Buy"].units == 11.417114
     assert heredado.assets["1002:Buy"].positions == {}
+    # El estado viejo no guardaba el peso de `Value`: queda como desconocido.
+    assert heredado.assets["1002:Buy"].value_pct is None
 
 
 def test_no_hay_campos_que_crezcan_sin_limite(tmp_path):
@@ -182,6 +187,7 @@ def test_el_estado_solo_guarda_unidades_de_cada_posicion(tmp_path):
         "direction",
         "units",
         "invested_pct",
+        "value_pct",
         "positions",
     }
     assert activo["positions"] == [{"position_id": 1002, "units": 1.5}]

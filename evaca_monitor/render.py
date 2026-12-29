@@ -1,8 +1,8 @@
 """Redacción de los avisos (texto HTML para Telegram).
 
-Los mensajes hablan solo de **operaciones** y del **peso** del activo. No
-incluyen unidades, precios de entrada ni fechas: eso no interesa y además no
-se guarda en ningún sitio.
+Los mensajes hablan solo de **operaciones** y del **peso** del activo (el de
+`Value`, valor de mercado). No incluyen unidades, precios de entrada ni fechas:
+eso no interesa y además no se guarda en ningún sitio.
 
 Los cortos se anuncian siempre en negrita y con la palabra CORTO, para que no
 se confundan con una compra normal.
@@ -139,21 +139,25 @@ def now_madrid() -> str:
 # Línea de peso
 # ---------------------------------------------------------------------- #
 def _weight_line(change: Change) -> str:
-    """El peso del activo, como contexto: solo el porcentaje.
+    """El peso del activo según `Value`, como contexto: solo el porcentaje.
 
     Sin etiqueta: un activo **nuevo** enseña el peso que tiene; uno que
     **desaparece**, el que tenía; y en los parciales, siempre "antes → después",
     también cuando el cambio es tan pequeño que a dos decimales se lee igual
     (26/10/2026: el usuario no quiere un solo número que no explica nada).
+
+    Si el estado anterior es de antes de guardar `value_pct`, no se mezcla el
+    `Invested` viejo con el `Value` nuevo: se enseña solo lo que se sabe (el
+    peso actual en las parciales; nada en las ventas totales).
     """
-    antes, ahora = change.weight_before, change.weight_after
+    antes, ahora = change.value_before, change.value_after
 
     if change.kind == "opened" and antes is None:
-        return format_weight(ahora)
+        return format_weight(ahora) if ahora is not None else ""
     if change.kind == "closed" and ahora is None:
-        return format_weight(antes)
+        return format_weight(antes) if antes is not None else ""
     if antes is None or ahora is None:
-        return ""
+        return format_weight(ahora if ahora is not None else antes)
     return _weight_pair(antes, ahora)
 
 
@@ -310,7 +314,13 @@ def render_baseline(
 ) -> str:
     """Primer mensaje: sirve para confirmar que el bot está funcionando."""
     pesos = sorted(
-        ((a.instrument_id, a.invested_pct) for a in snapshot.assets.values()),
+        (
+            (
+                a.instrument_id,
+                a.value_pct if a.value_pct is not None else a.invested_pct,
+            )
+            for a in snapshot.assets.values()
+        ),
         key=lambda kv: kv[1],
         reverse=True,
     )[:8]
@@ -357,13 +367,16 @@ def render_portfolio_table(
         "-" * 53,
     ]
     for asset in sorted(
-        snapshot.assets.values(), key=lambda a: a.invested_pct, reverse=True
+        snapshot.assets.values(),
+        key=lambda a: a.value_pct if a.value_pct is not None else a.invested_pct,
+        reverse=True,
     ):
         etiqueta = instrument_labels.get(
             asset.instrument_id, f"Instrumento {asset.instrument_id}"
         )[:35]
         lado = "CORTO" if asset.is_short else "largo"
+        peso = asset.value_pct if asset.value_pct is not None else asset.invested_pct
         lineas.append(
-            f"{etiqueta:<36}{lado:>7}{format_weight(asset.invested_pct):>10}"
+            f"{etiqueta:<36}{lado:>7}{format_weight(peso):>10}"
         )
     return "\n".join(lineas) + "\n"

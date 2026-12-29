@@ -249,10 +249,12 @@ def netear(changes: list[Change]) -> list[Change]:
 # ---------------------------------------------------------------------- #
 # Cambios por debajo del umbral: no se avisan
 # ---------------------------------------------------------------------- #
-# El peso de un activo (`invested_pct`) ya es un porcentaje del total de la
-# cartera: eVaca publica el `Invested` normalizado a 100. Así que "1 punto"
-# son, por ejemplo, 5,00% -> 6,00%. El aviso solo sale si el peso del activo
-# cambia al menos ese punto (`alerts.min_change_pct` en watchlist.yml).
+# El umbral se mide con el peso de `Invested` (`invested_pct`), que no se mueve
+# con el mercado: eVaca publica el `Invested` normalizado a 100. Así que "1
+# punto" son, por ejemplo, 5,00% -> 6,00%. El aviso solo sale si ese peso
+# cambia al menos ese punto (`alerts.min_change_pct` en watchlist.yml). El
+# porcentaje que se enseña en el aviso es el de `Value` (ver render.py): el
+# mercado puede moverlo sin que haya operación, y por eso no decide el umbral.
 #
 # Por qué un umbral:
 #   * eVaca toca las unidades por su cuenta (reajustes del 0,0066% al 0,30%)
@@ -288,7 +290,7 @@ TOLERANCIA_UMBRAL = 1e-9
 
 
 def _variacion_peso(change: Change) -> Optional[float]:
-    """Cuánto se mueve el peso del activo, en puntos (1,0 = un punto).
+    """Cuánto se mueve el peso de `Invested` del activo, en puntos (1,0 = uno).
 
     Negativo si baja. Un activo que aparece mide lo que gana su peso (de 0 al
     peso actual); uno que desaparece, lo que pierde (de su peso anterior a 0).

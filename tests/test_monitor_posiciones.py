@@ -31,8 +31,8 @@ USUARIO = {
 
 CARTERA = {
     "AggregatedPositions": [
-        {"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.6},
-        {"InstrumentID": 6, "Direction": "Sell", "Invested": 0.71},
+        {"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.6, "Value": 1.6},
+        {"InstrumentID": 6, "Direction": "Sell", "Invested": 0.71, "Value": 0.71},
     ]
 }
 
@@ -153,6 +153,7 @@ def test_en_los_largos_no_se_piden_posiciones(tmp_path):
     assert largo.positions == {}
     assert largo.units == 1.6, "las unidades son el Invested de la cartera"
     assert largo.invested_pct == 1.6
+    assert largo.value_pct == 1.6
 
 
 def test_el_aviso_lleva_el_usuario_de_la_watchlist_no_el_nombre_real(tmp_path):
@@ -177,7 +178,7 @@ def test_el_aviso_lleva_el_usuario_de_la_watchlist_no_el_nombre_real(tmp_path):
     avisos.clear()
     cartera = {
         "AggregatedPositions": [
-            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 3.0}
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 3.0, "Value": 3.0}
         ]
     }
     client = EvacaClient(delay=0.0, session=FakeSession(cartera=cartera))
@@ -209,7 +210,11 @@ def test_dos_operaciones_iguales_del_mismo_activo_no_se_pisan(tmp_path):
         {"PositionID": 705000000, "IsBuy": False, "Amount": 1.0},
         {"PositionID": 705000099, "IsBuy": False, "Amount": 1.0},
     ]
-    cartera = {"AggregatedPositions": [{"InstrumentID": 6, "Direction": "Sell", "Invested": 2.0}]}
+    cartera = {
+        "AggregatedPositions": [
+            {"InstrumentID": 6, "Direction": "Sell", "Invested": 2.0, "Value": 2.0}
+        ]
+    }
     client = EvacaClient(
         delay=0.0, session=FakeSession(cartera=cartera, posiciones={6: dos_iguales})
     )
@@ -258,7 +263,14 @@ def estado_antiguo(tmp_path, *, unidades_previas: float, unidades_ahora: float):
         encoding="utf-8",
     )
 
-    cartera = [{"InstrumentID": 1002, "Direction": "Buy", "Invested": unidades_ahora}]
+    cartera = [
+        {
+            "InstrumentID": 1002,
+            "Direction": "Buy",
+            "Invested": unidades_ahora,
+            "Value": unidades_ahora,
+        }
+    ]
     posiciones = {
         1002: [{"PositionID": 701039100, "IsBuy": True, "Amount": unidades_ahora}]
     }
@@ -294,7 +306,9 @@ def test_tras_migrar_el_estado_ya_compara_posiciones(tmp_path):
     state, _ = estado_antiguo(tmp_path, unidades_previas=1.0, unidades_ahora=0.4)
 
     escenario = {
-        "cartera": [{"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.5}],
+        "cartera": [
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 1.5, "Value": 1.5}
+        ],
         "posiciones": {
             1002: [
                 {"PositionID": 701039100, "IsBuy": True, "Amount": 0.4},
@@ -433,7 +447,14 @@ def _cartera_con(factor: float = 1.0, *, compra_nueva: bool = False):
     posiciones = {}
     for iid in (1002, 1003, 1004, 1005, 1006, 1007):
         invertido = factor + (2.0 if compra_nueva and iid == 1002 else 0.0)
-        cartera.append({"InstrumentID": iid, "Direction": "Buy", "Invested": invertido})
+        cartera.append(
+            {
+                "InstrumentID": iid,
+                "Direction": "Buy",
+                "Invested": invertido,
+                "Value": invertido,
+            }
+        )
         posiciones[iid] = [{"PositionID": iid * 10, "IsBuy": True, "Amount": invertido}]
     return {"AggregatedPositions": cartera}, posiciones
 
@@ -523,7 +544,14 @@ def _cartera_de(unidades):
     cartera = []
     posiciones = {}
     for iid, cantidad in unidades.items():
-        cartera.append({"InstrumentID": iid, "Direction": "Buy", "Invested": cantidad})
+        cartera.append(
+            {
+                "InstrumentID": iid,
+                "Direction": "Buy",
+                "Invested": cantidad,
+                "Value": cantidad,
+            }
+        )
         posiciones[iid] = [{"PositionID": iid * 10, "IsBuy": True, "Amount": cantidad}]
     return {"AggregatedPositions": cartera}, posiciones
 
@@ -732,6 +760,80 @@ def test_una_compra_que_se_ve_si_manda_mensaje(tmp_path):
     assert len(avisos) == 1
     assert "COMPRA PARCIAL" in avisos[0]
     assert "11,00% → 12,00%" in avisos[0]
+
+
+def _pasada_explicita(state, avisos, cartera):
+    """Pasada con una cartera literal, para fijar `Invested` y `Value` a mano."""
+    posiciones = {
+        fila["InstrumentID"]: [
+            {
+                "PositionID": fila["InstrumentID"] * 10,
+                "IsBuy": True,
+                "Amount": fila["Invested"],
+            }
+        ]
+        for fila in cartera["AggregatedPositions"]
+    }
+    client = EvacaClient(
+        delay=0.0, session=FakeSession(cartera=cartera, posiciones=posiciones)
+    )
+    reporte = Monitor(client, state, notify=avisos.append).run(["UsuarioEjemplo"])[0]
+    client.close()
+    return reporte
+
+
+def test_el_aviso_del_monitor_usa_el_peso_de_value(tmp_path):
+    """El porcentaje del aviso sale de `Value`; la detección sigue con unidades."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    antes = {
+        "AggregatedPositions": [
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 5.97, "Value": 6.50}
+        ]
+    }
+    despues = {
+        "AggregatedPositions": [
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 3.35, "Value": 3.20}
+        ]
+    }
+    _pasada_explicita(state, avisos, antes)  # línea base
+    avisos.clear()
+
+    reporte = _pasada_explicita(state, avisos, despues)
+
+    assert [c.kind for c in reporte.changes] == ["reduced"]
+    assert len(avisos) == 1
+    assert "VENTA PARCIAL" in avisos[0]
+    assert "6,50% → 3,20%" in avisos[0]
+    assert "5,97%" not in avisos[0]
+    assert "3,35%" not in avisos[0]
+    guardado = state.user("usuarioejemplo").assets["1002:Buy"]
+    assert guardado.invested_pct == 3.35
+    assert guardado.value_pct == 3.20
+
+
+def test_si_solo_se_mueve_el_mercado_no_avisa(tmp_path):
+    """Subir `Value` sin mover `Invested` no es una operación: no hay aviso."""
+    state = State(path=tmp_path / "state.json")
+    avisos: list[str] = []
+    antes = {
+        "AggregatedPositions": [
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 5.0, "Value": 5.0}
+        ]
+    }
+    despues = {
+        "AggregatedPositions": [
+            {"InstrumentID": 1002, "Direction": "Buy", "Invested": 5.0, "Value": 6.5}
+        ]
+    }
+    _pasada_explicita(state, avisos, antes)
+    avisos.clear()
+
+    reporte = _pasada_explicita(state, avisos, despues)
+
+    assert reporte.changes == []
+    assert avisos == []
+    assert state.user("usuarioejemplo").assets["1002:Buy"].value_pct == 6.5
 
 
 def test_una_subida_proporcional_de_toda_la_cartera_no_avisa(tmp_path):
@@ -960,7 +1062,7 @@ def test_sin_largos_no_hay_canario(tmp_path):
     avisos: list[str] = []
     cartera = {
         "AggregatedPositions": [
-            {"InstrumentID": 6, "Direction": "Sell", "Invested": 2.0}
+            {"InstrumentID": 6, "Direction": "Sell", "Invested": 2.0, "Value": 2.0}
         ]
     }
     posiciones = {6: [{"PositionID": 60, "IsBuy": False, "Amount": 2.0}]}

@@ -172,9 +172,12 @@ class Asset:
       se sigue usando en los **cortos**, donde no está comprobado que
       `Invested` sea la suma de unidades, y para los estados antiguos.
 
-    `direction` ("Buy"/"Sell") dice si el activo está en largo o en corto, e
-    `invested_pct` es el peso que se enseña en el mensaje: en el modo cartera es
-    el mismo número que `total`.
+    `direction` ("Buy"/"Sell") dice si el activo está en largo o en corto.
+    `invested_pct` es el peso de `Invested` (en el modo cartera, el mismo
+    número que `total`): con él se mide el umbral de aviso y no cambia con el
+    mercado. `value_pct` es el peso de `Value` (valor de mercado, normalizado
+    por eVaca a 100): es el que se enseña en los avisos. Los estados anteriores
+    no lo guardaban, así que puede ser `None`.
     """
 
     instrument_id: int
@@ -183,6 +186,7 @@ class Asset:
     invested_pct: float = 0.0
     # Unidades totales cuando no se leen las posiciones. `None` = se suman.
     total: Optional[float] = None
+    value_pct: Optional[float] = None
 
     @property
     def key(self) -> str:
@@ -211,6 +215,9 @@ class Asset:
             "direction": self.direction,
             "units": round(self.units, UNITS_DECIMALS),
             "invested_pct": round(self.invested_pct, 4),
+            "value_pct": (
+                round(self.value_pct, 4) if self.value_pct is not None else None
+            ),
             "positions": [
                 position.to_dict()
                 for position in sorted(
@@ -237,6 +244,9 @@ class Asset:
             direction=str(data.get("direction") or "Buy"),
             positions=positions,
             invested_pct=float(data.get("invested_pct") or 0.0),
+            value_pct=(
+                float(data["value_pct"]) if data.get("value_pct") is not None else None
+            ),
             total=total,
         )
 
@@ -304,11 +314,23 @@ class Change:
 
     @property
     def weight_before(self) -> Optional[float]:
+        """Peso de `Invested` antes del cambio (el que mide el umbral)."""
         return self.before.invested_pct if self.before else None
 
     @property
     def weight_after(self) -> Optional[float]:
+        """Peso de `Invested` después del cambio (el que mide el umbral)."""
         return self.after.invested_pct if self.after else None
+
+    @property
+    def value_before(self) -> Optional[float]:
+        """Peso de `Value` antes del cambio (el que se enseña en el aviso)."""
+        return self.before.value_pct if self.before else None
+
+    @property
+    def value_after(self) -> Optional[float]:
+        """Peso de `Value` después del cambio (el que se enseña en el aviso)."""
+        return self.after.value_pct if self.after else None
 
 
 KIND_ORDER = {"opened": 0, "increased": 1, "reduced": 2, "closed": 3}
