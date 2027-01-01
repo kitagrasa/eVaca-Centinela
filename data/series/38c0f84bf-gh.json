@@ -1,9 +1,9 @@
 {
   "version": 2,
   "id": "38c0f84bf-gh",
-  "updated_at": "2027-01-01T12:20:43+00:00",
+  "updated_at": "2027-01-01T14:21:10+00:00",
   "fetched_at": "2026-12-12T15:50:39+00:00",
-  "chart_fetched_at": "2027-01-01T12:20:43+00:00",
+  "chart_fetched_at": "2027-01-01T14:21:10+00:00",
   "last_payload": {
     "monthly": [
       {
@@ -280,7 +280,7 @@
   },
   "chart": {
     "window": "lastTwoYears",
-    "fetched_at": "2027-01-01T12:20:43+00:00",
+    "fetched_at": "2027-01-01T14:21:10+00:00",
     "points": [
       [
         "2025-01-01",
@@ -3197,6 +3197,10 @@
       [
         "2026-12-30",
         19106.09
+      ],
+      [
+        "2026-12-31",
+        18953.24
       ]
     ]
   },
@@ -3303,7 +3307,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-02": {
       "stats_pct": 1.42,
@@ -3311,7 +3315,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-03": {
       "stats_pct": -1.83,
@@ -3319,7 +3323,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-04": {
       "stats_pct": -1.05,
@@ -3327,7 +3331,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-05": {
       "stats_pct": 5.32,
@@ -3335,7 +3339,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-06": {
       "stats_pct": 1.1,
@@ -3343,7 +3347,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-07": {
       "stats_pct": 6.24,
@@ -3351,7 +3355,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-08": {
       "stats_pct": 0.65,
@@ -3359,7 +3363,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-09": {
       "stats_pct": -3.58,
@@ -3367,7 +3371,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-10": {
       "stats_pct": 5.3,
@@ -3375,7 +3379,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-11": {
       "stats_pct": -2.77,
@@ -3383,7 +3387,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2025-12": {
       "stats_pct": 3.36,
@@ -3391,7 +3395,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-01": {
       "stats_pct": 9.71,
@@ -3399,7 +3403,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-02": {
       "stats_pct": 5.49,
@@ -3407,7 +3411,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-03": {
       "stats_pct": -1.65,
@@ -3415,7 +3419,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-04": {
       "stats_pct": -2.23,
@@ -3423,7 +3427,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-05": {
       "stats_pct": 1.78,
@@ -3431,7 +3435,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-06": {
       "stats_pct": 0.97,
@@ -3439,7 +3443,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-07": {
       "stats_pct": -1.27,
@@ -3447,7 +3451,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-08": {
       "stats_pct": 24.41,
@@ -3455,7 +3459,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-09": {
       "stats_pct": 7.63,
@@ -3463,7 +3467,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-10": {
       "stats_pct": 5.85,
@@ -3471,7 +3475,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     },
     "2026-11": {
       "stats_pct": 0.61,
@@ -3479,7 +3483,7 @@
       "factor": 1.0,
       "status": "calibrated",
       "complete": true,
-      "checked_at": "2027-01-01T12:20:43+00:00"
+      "checked_at": "2027-01-01T14:21:10+00:00"
     }
   },
   "history": [
@@ -9056,6 +9060,11 @@
     {
       "date": "2026-12-30",
       "close": 168.7748,
+      "kind": "day"
+    },
+    {
+      "date": "2026-12-31",
+      "close": 167.4246,
       "kind": "day"
     }
   ]
